@@ -41,17 +41,34 @@ jobs:
         with:
           node-version: 22
 
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install check dependencies
+        run: python3 -m pip install -r scripts/requirements-checks.txt
+
+      - name: Test checks
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Check repository
+        run: python3 scripts/check_repo.py
+
+      - name: Set build clock
+        run: echo "SITE_BUILD_CLOCK=$(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_ENV"
+
       - name: Build
         env:
           HUGO_ENVIRONMENT: production
           HUGO_ENV: production
-        run: hugo --gc --minify --baseURL "https://njx-njx.github.io/"
+        run: hugo --gc --minify --baseURL "https://njx-njx.github.io/" --clock "$SITE_BUILD_CLOCK"
 
       - name: Check posts
-        run: python3 scripts/check_posts.py
+        run: python3 scripts/check_posts.py --clock "$SITE_BUILD_CLOCK" --public public --source .
 
       - name: Check built site
-        run: python3 scripts/check_site.py public
+        run: python3 scripts/check_site.py public --source . --clock "$SITE_BUILD_CLOCK"
 
       - name: Check search ranking
         run: node scripts/search_quality.mjs public

@@ -1,86 +1,442 @@
 #!/usr/bin/env python3
-"""Check the built site. Run after `hugo`.
-
-Usage: python3 scripts/check_site.py [public]
-
-- every internal link resolves to a page, and its #fragment to an id on it
-- every search-index record (both languages) points at an existing anchor
-- every report has a companion post in both languages and has been passed
-  through scripts/adapt_report.py; the shared report assets exist
-"""
-import html
+"""Validate generated HTML, resources, search, reports, translations and RSS."""
+import argparse
+import contextlib
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+import io
 import json
-import pathlib
+from pathlib import Path
 import re
-import sys
-from urllib.parse import unquote, urlsplit
+import subprocess
+import tempfile
+from urllib.parse import unquote, urljoin, urlsplit
+import xml.etree.ElementTree as ET
+
+import yaml
+
+from check_posts import hugo_rows, parse_front_matter, parse_markdown, parse_timestamp
+from site_html import Document, css_urls
 
 SITE = "https://njx-njx.github.io"
-REPORT_MARK = "<!-- njx-report-theme -->"
+REPORT_MARK = "njx-report-theme"
+RSS_CONTENT = "{http://purl.org/rss/1.0/modules/content/}encoded"
+SEARCH_FIELDS = {"title", "section", "summary", "content", "permalink", "anchor", "date"}
 
 
-def page_file(public, path):
-    target = public / unquote(path).lstrip("/")
+def fold_keys(value):
+    """Hugo treats configuration and front-matter parameter names case-insensitively."""
+    if isinstance(value, dict):
+        return {str(key).lower(): fold_keys(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [fold_keys(item) for item in value]
+    return value
+
+
+def page_url(public, file, site):
+    path = file.relative_to(public).as_posix()
+    if path.endswith("index.html"):
+        path = path[:-len("index.html")]
+    return urljoin(site.rstrip("/") + "/", path)
+
+
+def local_target(public, address):
+    path = unquote(urlsplit(address).path)
+    target = public / path.lstrip("/")
     if path.endswith("/") or target.is_dir():
         target = target / "index.html"
+    if not target.resolve().is_relative_to(public.resolve()):
+        raise ValueError("address escapes the build directory")
     return target
 
 
-def ids_of(file, cache):
-    if file not in cache:
-        text = file.read_text(encoding="utf-8", errors="replace")
-        cache[file] = set(re.findall(r'\bid=["\']?([^"\'\s>]+)', text))
-    return cache[file]
+def normalized_url(value, base):
+    parsed = urlsplit(urljoin(base, value))
+    return parsed._replace(fragment="", query="").geturl()
 
 
-def internal_links(text):
-    for href in re.findall(r'\bhref=["\']?([^"\'\s>]+)', text):
-        href = html.unescape(href)
-        if href.startswith(SITE):
-            href = href[len(SITE):] or "/"
-        if href.startswith("/") and not href.startswith("//"):
-            yield href
+def reference_errors(public, documents, base, reference, site, fragments=True):
+    if not reference or reference == "#":
+        return []
+    address = urljoin(base, reference)
+    parts = urlsplit(address)
+    origin = urlsplit(site)
+    if parts.scheme not in ("http", "https") or (parts.scheme, parts.netloc) != (origin.scheme, origin.netloc):
+        return []
+    try:
+        target = local_target(public, address)
+    except ValueError as error:
+        return [str(error) + ": " + reference]
+    if not target.is_file():
+        return ["missing target " + reference]
+    if fragments and parts.fragment and target.suffix == ".html":
+        doc = documents.get(target)
+        if doc is None:
+            doc = Document(target.read_text(encoding="utf-8"))
+        if unquote(parts.fragment) not in doc.ids:
+            return ["missing anchor " + reference]
+    return []
 
 
-def main(public):
-    public = pathlib.Path(public)
+def inspect_html(public, site):
+    documents = {}
     errors = []
-    ids = {}
-
     for file in sorted(public.rglob("*.html")):
-        text = file.read_text(encoding="utf-8", errors="replace")
-        if 'http-equiv="refresh"' in text or "http-equiv=refresh" in text:
+        documents[file] = Document(file.read_text(encoding="utf-8"))
+    if not documents:
+        return {}, ["no generated HTML; run Hugo first"]
+    for file, doc in documents.items():
+        label = file.relative_to(public).as_posix()
+        base = page_url(public, file, site)
+        for identity, count in doc.ids.items():
+            if count > 1:
+                errors.append(f"{label}: duplicate id {identity!r} ({count})")
+        for _, attr, reference in doc.references():
+            errors.extend(f"{label}: {attr}: {error}" for error in
+                          reference_errors(public, documents, base, reference, site))
+        for node in doc.live_nodes:
+            goto = node.attrs.get("data-goto", "")
+            if re.fullmatch(r"#[\w-]+", goto) and goto[1:] not in doc.ids:
+                errors.append(f"{label}: data-goto target missing: {goto}")
+            if node.has_class("toc-toggle") and node.attrs.get("aria-controls") not in doc.ids:
+                errors.append(f"{label}: TOC aria-controls target missing")
+        if "post-toc" in doc.ids:
+            tocs = [n for n in doc.live_nodes if n.has_class("toc")]
+            toggles = [n for n in doc.live_nodes if n.has_class("toc-toggle")]
+            if len(tocs) != 1 or len(toggles) != 1:
+                errors.append(f"{label}: expected one TOC and one toggle")
+    for file in sorted(public.rglob("*.css")):
+        base = page_url(public, file, site)
+        for url in css_urls(file.read_text(encoding="utf-8")):
+            errors.extend(f"{file.relative_to(public)}: CSS: {error}" for error in
+                          reference_errors(public, documents, base, url, site, fragments=False))
+    return documents, errors
+
+
+def search_errors(public, documents, site, pages=()):
+    errors = []
+    for language, index_name in (("zh", "index.json"), ("en", "en/index.json")):
+        file = public / index_name
+        try:
+            records = json.loads(file.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            errors.append(f"{index_name}: cannot read index: {error}")
             continue
-        for href in set(internal_links(text)):
-            parts = urlsplit(href)
-            target = page_file(public, parts.path)
-            if not target.exists():
-                errors.append(f"{file.relative_to(public)}: broken link {href}")
-            elif parts.fragment and target.suffix == ".html" and unquote(parts.fragment) not in ids_of(target, ids):
-                errors.append(f"{file.relative_to(public)}: missing anchor {href}")
+        if not isinstance(records, list):
+            errors.append(f"{index_name}: expected an array")
+            continue
+        seen = set()
+        indexed = set()
+        for number, record in enumerate(records):
+            label = f"{index_name}[{number}]"
+            if not isinstance(record, dict) or any(not isinstance(record.get(k), str) for k in SEARCH_FIELDS):
+                errors.append(f"{label}: required fields must be strings")
+                continue
+            if not isinstance(record.get("tags"), list) or any(not isinstance(t, str) for t in record["tags"]):
+                errors.append(f"{label}: tags must be a list of strings")
+            url = record["permalink"]
+            parts = urlsplit(url)
+            origin = urlsplit(site)
+            if (parts.scheme, parts.netloc) != (origin.scheme, origin.netloc):
+                errors.append(f"{label}: permalink must use the site origin")
+                continue
+            if (parts.path.startswith("/en/")) != (language == "en"):
+                errors.append(f"{label}: permalink belongs to another language")
+            key = (url, record["anchor"])
+            if key in seen:
+                errors.append(f"{label}: duplicate page/anchor record")
+            seen.add(key)
+            indexed.add(normalized_url(url, site))
+            address = url + ("#" + record["anchor"] if record["anchor"] else "")
+            errors.extend(f"{label}: {error}" for error in
+                          reference_errors(public, documents, site + "/", address, site))
+        for page in pages:
+            if (page["lang"] == language and page["section"] == "posts" and page["kind"] == "page"
+                    and not page["front"].get("searchhidden", False)):
+                if page["body"].strip() and page["url"] not in indexed:
+                    errors.append(f"{index_name}: published article missing from index: {page['url']}")
+    for file, doc in documents.items():
+        for box in (n for n in doc.nodes if n.attrs.get("id") == "searchbox"):
+            language = "en" if urlsplit(page_url(public, file, site)).path.startswith("/en/") else "zh"
+            expected = "/en/index.json" if language == "en" else "/index.json"
+            if normalized_url(box.attrs.get("data-index", ""), page_url(public, file, site)) != urljoin(site + "/", expected):
+                errors.append(f"{file.relative_to(public)}: incorrect language search index")
+            scripts = [urlsplit(n.attrs.get("src", "")).path for n in doc.scripts if n.attrs.get("src")]
+            if sum("site-search." in p for p in scripts) != 1 or any("fastsearch" in p.lower() for p in scripts):
+                errors.append(f"{file.relative_to(public)}: expected only one custom search script")
+    return errors
 
-    for index in ("index.json", "en/index.json"):
-        for record in json.loads((public / index).read_text(encoding="utf-8")):
-            path = urlsplit(record["permalink"]).path
-            if record["anchor"] and record["anchor"] not in ids_of(page_file(public, path), ids):
-                errors.append(f"{index}: missing anchor {path}#{record['anchor']}")
 
+def javascript_errors(code, label, module=False, node="node"):
+    if module:
+        command = [node, "--check", "--input-type=module"]
+    else:
+        # Compile browser classic Script grammar, without executing code.
+        # Node --check alone uses CommonJS and accepts top-level return.
+        compiler = ("const fs=require('node:fs'),vm=require('node:vm');"
+                    "try{new vm.Script(fs.readFileSync(0,'utf8'));}"
+                    "catch(e){console.error(e.name+': '+e.message);process.exitCode=1;}")
+        command = [node, "-e", compiler]
+    result = subprocess.run(command, input=code, capture_output=True, text=True)
+    if result.returncode:
+        return [f"{label}: invalid JavaScript\n{result.stderr.strip()}"]
+    return []
+
+
+def report_errors(public, documents, site, syntax=True, source=None):
+    errors = []
+    reports = sorted(public.glob("reports/*/index.html"))
     for asset in ("reports/report.css", "reports/report.js"):
-        if not (public / asset).exists():
+        if not (public / asset).is_file():
             errors.append(f"missing {asset}")
-    for report in sorted(public.glob("reports/*/index.html")):
+    report_urls = set()
+    for report in reports:
         slug = report.parent.name
-        if REPORT_MARK not in report.read_text(encoding="utf-8"):
-            errors.append(f"reports/{slug}: not adapted, run scripts/adapt_report.py")
-        for post in (f"posts/{slug}/index.html", f"en/posts/{slug}/index.html"):
-            if not (public / post).exists():
-                errors.append(f"reports/{slug}: no companion page {post}")
+        label = f"reports/{slug}"
+        url = page_url(public, report, site)
+        report_urls.add(url)
+        doc = documents[report]
+        if doc.comments.count(REPORT_MARK) != 2:
+            errors.append(f"{label}: expected one bounded report adaptation block")
+        css = [n for n in doc.nodes if n.tag == "link" and "stylesheet" in n.attrs.get("rel", "").split()
+               and normalized_url(n.attrs.get("href", ""), url) == site + "/reports/report.css"]
+        boot = [n for n in doc.scripts if normalized_url(n.attrs.get("src", ""), url) == site + "/reports/report.js"]
+        if len(css) != 1 or len(boot) != 1:
+            errors.append(f"{label}: must load shared CSS and JS exactly once")
+        elif (css[0].order > boot[0].order or any(k in boot[0].attrs for k in ("async", "defer"))
+              or not boot[0].classic_script or not boot[0].within(lambda n: n.tag == "head")):
+            errors.append(f"{label}: shared CSS must precede synchronous classic report.js in head")
+        else:
+            inline = [n for n in doc.scripts if not n.attrs.get("src")]
+            if any(n.order < boot[0].order for n in inline):
+                errors.append(f"{label}: report.js must precede executable inline scripts")
+        if doc.ids.get("njx-bar") != 1:
+            errors.append(f"{label}: expected one report site header")
+        if not any(n.tag == "meta" and n.attrs.get("name") == "viewport"
+                   and "width=device-width" in n.attrs.get("content", "") for n in doc.nodes):
+            errors.append(f"{label}: missing device-width viewport")
+        og = [n.attrs.get("content", "") for n in doc.nodes if n.tag == "meta" and n.attrs.get("property") == "og:url"]
+        if og != [url]:
+            errors.append(f"{label}: og:url must identify this report")
+        links = {normalized_url(value, url) for _, attr, value in doc.references() if attr == "href"}
+        if site + f"/posts/{slug}/" not in links:
+            errors.append(f"{label}: missing article backlink")
+        for language in ("", "en/"):
+            post = public / f"{language}posts/{slug}/index.html"
+            if post not in documents:
+                errors.append(f"{label}: no companion page {post.relative_to(public)}")
+                continue
+            post_url = page_url(public, post, site)
+            post_links = {normalized_url(value, post_url) for _, attr, value in documents[post].references() if attr == "href"}
+            if url not in post_links:
+                errors.append(f"{label}: companion article does not link to report: {post.relative_to(public)}")
+        if syntax:
+            for number, script in enumerate(doc.scripts):
+                if not script.attrs.get("src"):
+                    errors.extend(javascript_errors(script.text, f"{label} script {number + 1}",
+                                                     script.attrs.get("type", "").strip().lower() == "module"))
+    for language in ("", "en/"):
+        listing = public / f"{language}reports/index.html"
+        if listing not in documents:
+            errors.append(f"missing {listing.relative_to(public)}")
+            continue
+        links = [normalized_url(n.attrs.get("href", ""), page_url(public, listing, site))
+                 for n in documents[listing].nodes if n.tag == "a" and n.has_class("entry-link")]
+        if len(links) != len(set(links)) or set(links) != report_urls:
+            errors.append(f"{listing.relative_to(public)}: report cards do not match the report collection")
+    if syntax and (public / "reports/report.js").is_file():
+        errors.extend(javascript_errors((public / "reports/report.js").read_text(), "reports/report.js"))
+    if source is not None:
+        import adapt_report
+        with tempfile.TemporaryDirectory(prefix="blog-report-check-") as temporary:
+            for original in sorted((source / "static/reports").glob("*/index.html")):
+                copy = Path(temporary) / original.parent.name / "index.html"
+                copy.parent.mkdir()
+                before = original.read_bytes()
+                copy.write_bytes(before)
+                with contextlib.redirect_stdout(io.StringIO()):
+                    adapt_report.adapt(copy)
+                once = copy.read_bytes()
+                with contextlib.redirect_stdout(io.StringIO()):
+                    adapt_report.adapt(copy)
+                if before != once:
+                    errors.append(f"{original.relative_to(source)}: adaptation is stale; run scripts/adapt_report.py")
+                if once != copy.read_bytes():
+                    errors.append(f"{original.relative_to(source)}: adapter is not idempotent")
+    return errors
 
+
+def read_pages(source, hugo, clock):
+    """Read effective paths/dates from Hugo instead of guessing bundle routes."""
+    pages = []
+    now = parse_timestamp(clock)
+    for row in hugo_rows(hugo, source, now):
+        published = parse_timestamp(row["publishDate"])
+        expired = parse_timestamp(row["expiryDate"])
+        if row["draft"] == "true" or published > now or (expired.year != 1 and expired <= now):
+            continue
+        file = source / row["path"]
+        text = file.read_text(encoding="utf-8")
+        front, body = parse_front_matter(text)
+        pages.append({"url": normalized_url(row["permalink"], row["permalink"]),
+                      "lang": "en" if file.name.endswith(".en.md") else "zh",
+                      "key": row["path"].replace(".en.md", ".md"),
+                      "section": row["section"], "kind": row["kind"],
+                      "front": front, "body": body})
+    return pages
+
+
+def page_contract_errors(public, documents, site, pages, config):
+    errors = []
+    pairs = {(p["key"], p["lang"]): p for p in pages}
+    languages = {p["url"]: p["lang"] for p in pages}
+    for page in pages:
+        target = local_target(public, page["url"])
+        if target not in documents:
+            errors.append("missing published page " + page["url"])
+            continue
+        doc = documents[target]
+        label = target.relative_to(public).as_posix()
+        html = [n for n in doc.nodes if n.tag == "html"]
+        if len(html) != 1 or html[0].attrs.get("lang", "").lower().split("-")[0] != page["lang"]:
+            errors.append(f"{label}: incorrect document language")
+        other_language = "en" if page["lang"] == "zh" else "zh"
+        other = pairs.get((page["key"], other_language))
+        if other:
+            links = [n for n in doc.nodes if n.tag == "a" and n.attrs.get("hreflang") == other_language
+                     and n.within(lambda p: p.has_class("lang-menu"))]
+            if len(links) != 1 or normalized_url(links[0].attrs.get("href", ""), page["url"]) != other["url"]:
+                errors.append(f"{label}: language switch must point to the paired page")
+        canonical = [n.attrs.get("href", "") for n in doc.nodes if n.tag == "link" and "canonical" in n.attrs.get("rel", "").split()]
+        expected = page["front"].get("canonicalurl") or page["url"]
+        if canonical != [expected]:
+            errors.append(f"{label}: canonical URL does not match the page")
+        structure = parse_markdown(page["body"])
+        rendered_links = {unquote(n.attrs.get("href", "")) for n in doc.nodes
+                          if n.tag == "a" and n.within(lambda p: p.has_class("post-content"))}
+        for kind, destination in structure.links:
+            if kind == "link" and urlsplit(destination).scheme in ("http", "https", "mailto"):
+                if unquote(destination) not in rendered_links:
+                    errors.append(f"{label}: source link missing from rendered body")
+        if page["section"] == "posts" and page["kind"] == "page":
+            has_math = bool(structure.math)
+            if has_math:
+                if not any(n.tag == "math" for n in doc.nodes):
+                    errors.append(f"{label}: expected build-time MathML")
+                styles = [n for n in doc.nodes if n.tag == "link" and "katex" in n.attrs.get("href", "")
+                          and "stylesheet" in n.attrs.get("rel", "").split()]
+                if len(styles) != 1:
+                    errors.append(f"{label}: expected one KaTeX stylesheet")
+            if any("katex" in n.attrs.get("src", "") or "auto-render" in n.attrs.get("src", "") for n in doc.scripts):
+                errors.append(f"{label}: unexpected client-side math renderer")
+        for node in doc.nodes:
+            if node.tag == "a" and node.within(lambda p: p.attrs.get("id") == "menu") and not node.text.strip():
+                errors.append(f"{label}: empty navigation label")
+            if node.tag == "a" and node.within(lambda p: p.has_class("post-content")):
+                linked = normalized_url(node.attrs.get("href", ""), page["url"])
+                if linked in languages and languages[linked] != page["lang"]:
+                    errors.append(f"{label}: body link points to another language")
+    if config:
+        if config.get("defaultcontentlanguage") != "zh" or config.get("defaultcontentlanguageinsubdir", False):
+            errors.append("site config must keep Chinese at / and English at /en/")
+        if not {"zh", "en"}.issubset(config.get("languages", {})):
+            errors.append("site config must define zh and en")
+    return errors
+
+
+def rss_errors(public, documents, site, pages=(), limit=-1):
+    errors = []
+    for lang, name in (("zh", "index.xml"), ("en", "en/index.xml")):
+        try:
+            feed = ET.parse(public / name).getroot()
+        except (OSError, ET.ParseError) as error:
+            errors.append(f"{name}: invalid RSS: {error}")
+            continue
+        if (feed.findtext("./channel/language") or "").lower().split("-")[0] != lang:
+            errors.append(f"{name}: incorrect feed language")
+        seen = set()
+        for item in feed.findall("./channel/item"):
+            link = item.findtext("link") or ""
+            parts = urlsplit(link)
+            origin = urlsplit(site)
+            if (parts.scheme, parts.netloc) != (origin.scheme, origin.netloc):
+                errors.append(f"{name}: item must use the site origin: {link}")
+                continue
+            if (parts.path.startswith("/en/")) != (lang == "en"):
+                errors.append(f"{name}: item language mismatch: {link}")
+            if link in seen or item.findtext("guid") != link:
+                errors.append(f"{name}: duplicate or inconsistent item identity: {link}")
+            seen.add(link)
+            errors.extend(f"{name}: {error}" for error in reference_errors(public, documents, site + "/", link, site))
+            if parts.path in ("/search/", "/en/search/", "/archives/", "/en/archives/"):
+                errors.append(f"{name}: auxiliary Search/Archive page must not be in RSS")
+            encoded = item.findtext(RSS_CONTENT) or ""
+            if "/posts/" in parts.path:
+                try:
+                    date = parsedate_to_datetime(item.findtext("pubDate") or "")
+                    if date.tzinfo is None:
+                        raise ValueError("missing timezone")
+                except (TypeError, ValueError):
+                    errors.append(f"{name}: invalid article pubDate: {link}")
+                if not encoded.strip():
+                    errors.append(f"{name}: missing full article content: {link}")
+                target = local_target(public, link)
+                if target in documents and any(n.tag == "math" for n in documents[target].nodes):
+                    if not any(n.tag == "math" for n in Document(encoded).nodes):
+                        errors.append(f"{name}: article MathML missing: {link}")
+            for _, attr, ref in Document(encoded).references():
+                if attr != "href":
+                    continue
+                address = urljoin(link, ref)
+                parsed = urlsplit(address)
+                if (parsed.scheme, parsed.netloc) == (origin.scheme, origin.netloc):
+                    if not urlsplit(ref).scheme:
+                        errors.append(f"{name}: article site links must be absolute: {ref}")
+                    errors.extend(f"{name}: {error}" for error in reference_errors(public, documents, link, ref, site))
+        if limit < 1:
+            for page in pages:
+                if (page["lang"] == lang and page["section"] == "posts" and page["kind"] == "page"
+                        and not page["front"].get("hiddeninrss", False)):
+                    if page["url"] not in seen:
+                        errors.append(f"{name}: published article missing from feed: {page['url']}")
+    return errors
+
+
+def check_site(public, site=SITE, pages=(), config=None, source=None, syntax=True):
+    public = Path(public).resolve()
+    site = site.rstrip("/")
+    config = fold_keys(config or {})
+    documents, errors = inspect_html(public, site)
+    if not documents:
+        return errors
+    errors += search_errors(public, documents, site, pages)
+    errors += report_errors(public, documents, site, syntax, source)
+    errors += page_contract_errors(public, documents, site, pages, config)
+    limit = config.get("services", {}).get("rss", {}).get("limit", -1)
+    errors += rss_errors(public, documents, site, pages, limit)
+    return errors
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("public", nargs="?", default="public")
+    parser.add_argument("--source", default=".")
+    parser.add_argument("--clock", default=datetime.now(timezone.utc).isoformat())
+    parser.add_argument("--hugo", default="hugo")
+    args = parser.parse_args()
+    try:
+        source = Path(args.source).resolve()
+        config = fold_keys(yaml.safe_load((source / "hugo.yaml").read_text(encoding="utf-8")))
+        pages = read_pages(source, args.hugo, args.clock)
+        errors = check_site(args.public, config["baseurl"], pages, config, source)
+    except (OSError, ValueError, KeyError, yaml.YAMLError) as error:
+        errors = [str(error)]
     if errors:
         print("\n".join(errors))
-        sys.exit(1)
-    print("OK   links, anchors, search index and reports")
+        return 1
+    print("OK   HTML, resources, search, reports, translations and RSS")
+    return 0
 
 
 if __name__ == "__main__":
-    main(sys.argv[1] if len(sys.argv) > 1 else "public")
+    raise SystemExit(main())
