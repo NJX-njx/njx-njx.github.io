@@ -241,6 +241,9 @@ def command_kind(cmd):
     if (cmd[0] == "node" and len(cmd) == 3 and
             path_is(cmd[1], "scripts/search_quality.mjs") and path_is(cmd[2], "public")):
         return "search"
+    if (cmd[0] == "bash" and len(cmd) == 3 and
+            path_is(cmd[1], "scripts/verify_browser.sh") and path_is(cmd[2], "public")):
+        return "browser"
     if cmd[0] not in ("python", "python3", "python3.11"):
         return None
     args = cmd[1:]
@@ -395,7 +398,7 @@ def workflow_errors(workflow):
     shell = build.get("defaults", workflow.get("defaults", {})).get("run", {}).get("shell", "bash")
     commands = [(i, j, command_kind(cmd)) for i, step in enumerate(steps)
                 for j, cmd in enumerate(direct_commands(step, shell))]
-    required = ("dependencies", "tests", "repo", "hugo", "posts", "site", "search")
+    required = ("dependencies", "tests", "repo", "hugo", "posts", "site", "search", "browser")
     positions = {}
     for kind in required:
         found = [(i, j) for i, j, name in commands if name == kind]
@@ -409,7 +412,7 @@ def workflow_errors(workflow):
         require(checkout_i < positions["hugo"][0] and hugo_i < positions["hugo"][0] and
                 len(clocks) == 1 and clocks[0] < positions["hugo"][0],
                 "checkout, Hugo setup and clock must precede the Hugo build")
-        for kind in ("posts", "site", "search"):
+        for kind in ("posts", "site", "search", "browser"):
             if kind in positions:
                 require(positions["hugo"] < positions[kind], kind + " check must follow the Hugo build")
     if "dependencies" in positions:
@@ -419,6 +422,8 @@ def workflow_errors(workflow):
                 require(positions["dependencies"] < positions[kind], "install dependencies before " + kind)
     if "search" in positions:
         require(node_i < positions["search"][0], "Node setup must precede search checks")
+    if "browser" in positions:
+        require(node_i < positions["browser"][0], "Node setup must precede browser checks")
 
     uploads = [(key, i, step) for key, job in jobs.items()
                for i, step in enumerate(job.get("steps", [])) if action(step, "actions/upload-pages-artifact")]

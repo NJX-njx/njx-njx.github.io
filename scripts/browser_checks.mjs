@@ -4,24 +4,34 @@ import { readFile, readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 
 const publicDir = path.resolve(process.argv[2] || 'public');
+const fixtureDir = path.resolve(process.argv[3] || '');
+const fixtureRoute = '/posts/reader-browser-fixture/';
 const { chromium } = await import(process.env.BLOG_PLAYWRIGHT_MODULE || 'playwright');
 const mime = {
     '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css',
     '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml'
 };
-const server = createServer(async (request, response) => {
+async function withSite(directory, check) {
+    const server = createServer(async (request, response) => {
+        try {
+            const pathname = decodeURIComponent(new URL(request.url, 'http://127.0.0.1').pathname);
+            let file = path.resolve(directory, '.' + pathname);
+            if (file !== directory && !file.startsWith(directory + path.sep)) throw new Error('Outside build');
+            if ((await stat(file)).isDirectory()) file = path.join(file, 'index.html');
+            const body = await readFile(file);
+            response.writeHead(200, { 'Content-Type': mime[path.extname(file)] || 'application/octet-stream' });
+            response.end(body);
+        } catch {
+            response.writeHead(404).end();
+        }
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     try {
-        const pathname = decodeURIComponent(new URL(request.url, 'http://127.0.0.1').pathname);
-        let file = path.resolve(publicDir, '.' + pathname);
-        if (file !== publicDir && !file.startsWith(publicDir + path.sep)) throw new Error('Outside build');
-        if ((await stat(file)).isDirectory()) file = path.join(file, 'index.html');
-        const body = await readFile(file);
-        response.writeHead(200, { 'Content-Type': mime[path.extname(file)] || 'application/octet-stream' });
-        response.end(body);
-    } catch {
-        response.writeHead(404).end();
+        await check(`http://127.0.0.1:${server.address().port}`);
+    } finally {
+        await new Promise(resolve => server.close(resolve));
     }
-});
+}
 
 async function verifySearch(browser, origin) {
     const page = await browser.newPage();
@@ -63,9 +73,9 @@ async function verifySearch(browser, origin) {
 
 async function verifyEscapeWhileLoading(browser, origin) {
     const page = await browser.newPage();
+    let releaseIndex;
+    const indexReady = new Promise(resolve => { releaseIndex = resolve; });
     try {
-        let releaseIndex;
-        const indexReady = new Promise(resolve => { releaseIndex = resolve; });
         const index = origin + '/index.json';
         await page.route(index, async route => {
             await indexReady;
@@ -84,6 +94,7 @@ async function verifyEscapeWhileLoading(browser, origin) {
         await input.fill('组大小');
         await page.locator('#searchResults a').first().waitFor();
     } finally {
+        releaseIndex();
         await page.close();
     }
 }
@@ -134,16 +145,82 @@ async function verifyReports(browser, origin) {
     console.log(`OK   both report lists, ${slugs.length} report routes and theme switching across ${profiles.length} browser profiles`);
 }
 
-await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-const origin = `http://127.0.0.1:${server.address().port}`;
-let browser;
+async function verifyArticle(browser, origin) {
+    for (const width of [1440, 390]) {
+        const mobile = width === 390;
+        const page = await browser.newPage({ viewport: { width, height: 800 }, reducedMotion: 'reduce' });
+        const errors = [];
+        page.on('pageerror', error => errors.push(error.message));
+        try {
+            const url = origin + fixtureRoute;
+            assert.equal((await page.goto(url)).status(), 200);
+            const toc = page.locator('[data-article-toc]');
+            const toggle = toc.locator('summary');
+            const tocLink = id => toc.locator(`a[href="#${id}"]`);
+            const firstChild = tocLink('first-child');
+            const secondChild = tocLink('second-child');
+            const nested = tocLink('nested-child');
+            const noteRef = page.locator('#article-note-ref-fixture');
+            const note = page.locator('#article-note-fixture');
+
+            assert.equal(await toc.evaluate(element => element.open), !mobile);
+            if (mobile) await toggle.press('Enter');
+            await firstChild.waitFor({ state: 'visible' });
+            assert.equal(await secondChild.isVisible(), false);
+            assert.equal(await nested.isVisible(), false);
+
+            if (mobile) {
+                await firstChild.press('Escape');
+                assert.equal(await toc.evaluate(element => element.open), false);
+                assert.equal(await toggle.evaluate(element => element === document.activeElement), true);
+                await toggle.press('Enter');
+            }
+            await tocLink('second-section').press('Enter');
+            await page.waitForFunction(() => document.activeElement.id === 'second-section');
+            assert.equal(new URL(page.url()).hash, '#second-section');
+            assert.equal(await toc.evaluate(element => element.open), !mobile);
+            if (mobile) await toggle.press('Enter');
+            await secondChild.waitFor({ state: 'visible' });
+            assert.equal(await firstChild.isVisible(), false);
+
+            await secondChild.press('Enter');
+            await page.waitForFunction(() => document.activeElement.id === 'second-child');
+            if (mobile) await toggle.press('Enter');
+            await nested.press('Enter');
+            await page.waitForFunction(() => document.activeElement.id === 'nested-child');
+            assert.equal(new URL(page.url()).hash, '#nested-child');
+            assert.equal(await page.evaluate(() => {
+                const bounds = document.getElementById('nested-child').getBoundingClientRect();
+                return bounds.bottom > 0 && bounds.top < innerHeight && scrollY > 0;
+            }), true);
+
+            await noteRef.press('Enter');
+            await page.waitForFunction(() => document.activeElement.id === 'article-note-fixture');
+            assert.equal(new URL(page.url()).hash, '#article-note-fixture');
+            assert.equal(await note.evaluate(element => element.classList.contains('is-margin-note')), !mobile);
+            await note.locator('a[href="#article-note-ref-fixture"]').press('Enter');
+            await page.waitForFunction(() => document.activeElement.id === 'article-note-ref-fixture');
+            assert.equal(new URL(page.url()).hash, '#article-note-ref-fixture');
+            assert.deepEqual(errors, [], `${width}px: article reader errors`);
+        } finally {
+            await page.close();
+        }
+    }
+    console.log('OK   desktop and mobile article TOC, nested sections and sidenote focus');
+}
+
+assert.ok(process.argv[3], 'Pass the fixture build directory via scripts/verify_browser.sh');
+await assert.rejects(stat(path.join(publicDir, fixtureRoute, 'index.html')), { code: 'ENOENT' },
+    'Reader fixture must be absent from the Pages artifact');
+const browser = await chromium.launch({ executablePath: process.env.BLOG_CHROME_PATH });
 try {
-    browser = await chromium.launch({ executablePath: process.env.BLOG_CHROME_PATH });
-    await verifySearch(browser, origin);
-    await verifyEscapeWhileLoading(browser, origin);
-    console.log('OK   bilingual search results, anchors, Escape and index outage');
-    await verifyReports(browser, origin);
+    await withSite(publicDir, async origin => {
+        await verifySearch(browser, origin);
+        await verifyEscapeWhileLoading(browser, origin);
+        console.log('OK   bilingual search results, anchors, Escape and index outage');
+        await verifyReports(browser, origin);
+    });
+    await withSite(fixtureDir, origin => verifyArticle(browser, origin));
 } finally {
-    await browser?.close();
-    await new Promise(resolve => server.close(resolve));
+    await browser.close();
 }

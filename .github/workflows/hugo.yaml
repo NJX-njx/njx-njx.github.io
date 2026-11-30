@@ -70,6 +70,15 @@ jobs:
       - name: Check search ranking
         run: node scripts/search_quality.mjs public
 
+      - name: Install browser check dependencies
+        run: |
+          npm ci --prefix scripts
+          npm exec --prefix scripts --no -- playwright install --with-deps --only-shell chromium
+
+      - name: Check browser interactions
+        timeout-minutes: 5
+        run: bash scripts/verify_browser.sh public
+
       - name: Upload artifact
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@v5

@@ -23,24 +23,25 @@ hugo server -D                            # http://localhost:1313, drafts includ
 
 ## Checks
 
-From the repository root, run the same checks as CI:
+From the repository root, run the build and static checks:
 
 ```bash
 bash scripts/verify.sh
 ```
 
-To also run the search and report browser checks, install Playwright locally:
+CI also runs Chromium checks for search, reports and article navigation before
+uploading the Pages artifact. To run those locally:
 
 ```bash
-npm install --no-save --no-package-lock playwright
-npx playwright install chromium
+npm ci --prefix scripts
+npm exec --prefix scripts --no -- playwright install --only-shell chromium
 bash scripts/verify.sh --browser
 ```
 
-With an existing Playwright installation, set `BLOG_PLAYWRIGHT_MODULE` to its
-module path. Set `BLOG_CHROME_PATH` to use a local Chrome executable. To open the
-site in DevTools for interactive debugging, run `hugo server` and use the
-local URL printed by Hugo.
+The article fixture is mounted from `tests/fixtures/browser/` into a separate
+temporary Hugo build. Set `BLOG_PLAYWRIGHT_MODULE` to use an existing Playwright
+installation or `BLOG_CHROME_PATH` to use a local Chrome executable. Run
+`hugo server` to open the site in DevTools for interactive debugging.
 
 ## Writing
 

@@ -40,6 +40,7 @@ jobs:
       - run: python3 scripts/check_posts.py --clock "$SITE_BUILD_CLOCK" --public public --source .
       - run: python3 scripts/check_site.py public --source . --clock "$SITE_BUILD_CLOCK"
       - run: node scripts/search_quality.mjs public
+      - run: bash scripts/verify_browser.sh public
       - uses: actions/upload-pages-artifact@v3
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         with: {path: ./public}
@@ -186,7 +187,8 @@ class WorkflowTests(unittest.TestCase):
     def test_missing_dependency_tests_or_checks(self):
         for needle, error in (("pip install", "dependencies"), ("unittest", "tests"),
                               ("check_repo.py", "repo"), ("check_posts.py", "posts"),
-                              ("check_site.py", "site"), ("search_quality.mjs", "search")):
+                              ("check_site.py", "site"), ("search_quality.mjs", "search"),
+                              ("verify_browser.sh", "browser")):
             with self.subTest(needle=needle):
                 step = self.step(needle)
                 index = self.steps.index(step)
@@ -254,7 +256,7 @@ class WorkflowTests(unittest.TestCase):
     def test_all_checks_must_precede_upload(self):
         upload = self.step("upload-pages-artifact")
         self.steps.remove(upload)
-        self.steps.insert(self.steps.index(self.step("check_site.py")), upload)
+        self.steps.insert(self.steps.index(self.step("verify_browser.sh")), upload)
         self.assert_error("all build checks must precede")
 
     def test_dependencies_and_clock_order(self):
