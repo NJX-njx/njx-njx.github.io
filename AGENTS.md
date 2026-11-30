@@ -1,5 +1,7 @@
 # AGENTS.md
 
+[中文版本](AGENTS.zh.md)
+
 Guidelines for AI coding agents working on **Njx'Log** (`njx-njx.github.io`).
 
 ## What This Is
