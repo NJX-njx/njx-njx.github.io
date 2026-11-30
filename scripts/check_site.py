@@ -286,6 +286,84 @@ def read_pages(source, hugo, clock):
     return pages
 
 
+def article_reader_errors(public, documents, pages):
+    """Check reader wiring; generic HTML checks already own IDs and broken links."""
+    articles = {local_target(public, p["url"]) for p in pages
+                if p["section"] == "posts" and p["kind"] == "page"}
+    errors = []
+    for file, doc in documents.items():
+        label = file.relative_to(public).as_posix()
+        nodes = doc.live_nodes
+        roots = [n for n in nodes if "data-article-reader" in n.attrs]
+        contents = [n for n in nodes if "data-article-content" in n.attrs]
+        tocs = [n for n in nodes if "data-article-toc" in n.attrs]
+        notes = [n for n in nodes if n.has_class("article-note") or "data-article-note-ref" in n.attrs]
+        styles = [n for n in nodes if n.tag == "link" and "stylesheet" in n.attrs.get("rel", "").split()
+                  and re.fullmatch(r"article-reader(?:\.[^.]+)*\.css", Path(urlsplit(n.attrs.get("href", "")).path).name)]
+        scripts = [n for n in doc.scripts
+                   if re.fullmatch(r"article-reader(?:\.[^.]+)*\.js", Path(urlsplit(n.attrs.get("src", "")).path).name)]
+        if file not in articles:
+            if roots or contents or tocs or notes or styles or scripts:
+                errors.append(f"{label}: article reader components/assets are only allowed on regular post pages")
+            continue
+        if len(styles) != 1 or len(scripts) != 1:
+            errors.append(f"{label}: article reader must load its stylesheet and script exactly once")
+        if any(n.within(lambda p: p.tag == "head") and
+               ("async" in n.attrs or (n.classic_script and "defer" not in n.attrs)) for n in scripts):
+            errors.append(f"{label}: article reader script in head must wait for the document to be parsed")
+        if len(roots) != 1:
+            errors.append(f"{label}: expected one article reader root")
+            continue
+        root = roots[0]
+        # The native template omits the content container for an empty article.
+        rendered = any(n.has_class("post-content") and n.within(lambda p: p is root) for n in nodes)
+        if len(contents) > 1 or (not contents and (rendered or tocs or notes)) or any(
+                not n.within(lambda p: p is root) for n in contents):
+            errors.append(f"{label}: expected one article content container inside the reader")
+            continue
+        content = contents[0] if contents else None
+        if len(tocs) > 1 or bool(tocs) != ("data-has-toc" in root.attrs):
+            errors.append(f"{label}: article reader TOC presence must match data-has-toc")
+        ids = {n.attrs["id"]: n for n in nodes if n.attrs.get("id")}
+        for toc in tocs:
+            lists = [n for n in nodes if "data-reader-list" in n.attrs and n.within(lambda p: p is toc)]
+            scrolls = [n for n in nodes if "data-reader-scroll" in n.attrs and n.within(lambda p: p is toc)]
+            summary = [n for n in nodes if n.tag == "summary" and n.parent is toc]
+            if (not toc.within(lambda p: p is root) or toc.tag != "details" or len(summary) != 1
+                    or len(lists) != 1 or len(scrolls) != 1
+                    or not lists[0].within(lambda p: p is scrolls[0])):
+                errors.append(f"{label}: article TOC needs details/summary and a list inside its scroll container")
+            links = [n for n in nodes if n.tag == "a" and n.within(lambda p: p is toc)]
+            if not links:
+                errors.append(f"{label}: article TOC must contain heading links")
+            for link in links:
+                href = link.attrs.get("href", "")
+                if not href.startswith("#") or not href[1:]:
+                    errors.append(f"{label}: article TOC links must use nonempty local heading fragments: {href!r}")
+                    continue
+                target = ids.get(unquote(href[1:]))
+                if target is not None and (target.tag not in {"h2", "h3", "h4"}
+                                          or not target.within(lambda p: p is content)):
+                    errors.append(f"{label}: article TOC target must be an H2–H4 heading inside article content: {href}")
+                item = link.parent
+                if len(lists) == 1 and (item is None or item.tag != "li" or item.parent is None
+                                       or item.parent.tag != "ol" or not item.within(lambda p: p is lists[0])):
+                    errors.append(f"{label}: article TOC heading links must belong to ordered list items")
+        for note in notes:
+            reference = note.attrs.get("data-article-note-ref", "")
+            target = ids.get(reference)
+            if (not note.within(lambda p: p is content) or target is None
+                    or not target.within(lambda p: p is content) or target is note
+                    or target.within(lambda p: p is note)):
+                errors.append(f"{label}: sidenote reference must identify an element in article content outside the note: {reference!r}")
+            backs = [n for n in nodes if n.tag == "a" and n.has_class("article-note-back")
+                     and n.within(lambda p: p is note)]
+            if not backs or any(not n.attrs.get("href", "").startswith("#")
+                                or unquote(n.attrs["href"][1:]) != reference for n in backs):
+                errors.append(f"{label}: sidenote return link must match its declared reference: {reference!r}")
+    return errors
+
+
 def page_contract_errors(public, documents, site, pages, config):
     errors = []
     pairs = {(p["key"], p["lang"]): p for p in pages}
@@ -411,6 +489,7 @@ def check_site(public, site=SITE, pages=(), config=None, source=None, syntax=Tru
         return errors
     errors += search_errors(public, documents, site, pages)
     errors += report_errors(public, documents, site, syntax, source)
+    errors += article_reader_errors(public, documents, pages)
     errors += page_contract_errors(public, documents, site, pages, config)
     limit = config.get("services", {}).get("rss", {}).get("limit", -1)
     errors += rss_errors(public, documents, site, pages, limit)
@@ -434,7 +513,7 @@ def main():
     if errors:
         print("\n".join(errors))
         return 1
-    print("OK   HTML, resources, search, reports, translations and RSS")
+    print("OK   HTML, resources, article reader, search, reports, translations and RSS")
     return 0
 
 

@@ -8,7 +8,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import adapt_report
-from check_site import (SITE, RSS_CONTENT, check_site, inspect_html, javascript_errors,
+from check_site import (SITE, RSS_CONTENT, article_reader_errors, check_site, inspect_html, javascript_errors,
                         page_contract_errors, report_errors, rss_errors, search_errors)
 from site_html import Document
 
@@ -24,11 +24,15 @@ class SiteFixture(unittest.TestCase):
             url = SITE + f"/{prefix}posts/example/"
             other_url = SITE + ("/en/posts/example/" if other == "en" else "/posts/example/")
             post = (f'<html lang="{language}"><head><link rel="canonical" href="{url}">'
-                    '<link rel="stylesheet" href="https://cdn.example.com/katex.min.css"></head>'
+                    '<link rel="stylesheet" href="https://cdn.example.com/katex.min.css">'
+                    '<link rel="stylesheet" href="/css/article-reader.min.fixture.css">'
+                    '<script src="/js/article-reader.fixture.js" defer></script></head>'
                     f'<body id="top"><ul class="lang-menu"><li><a hreflang="{other}" href="{other_url}">'
                     'Translation</a></li></ul><ul id="menu"><li><a href="/reports/">Reports</a></li></ul>'
+                    '<div data-article-reader><div class="post-content" data-article-content>'
                     '<h2 id="intro">Intro</h2><math><mi>x</mi></math>'
-                    '<a href="#intro">Jump</a><a href="/reports/example/">Report</a></body></html>')
+                    '<a href="#intro">Jump</a><a href="/reports/example/">Report</a>'
+                    '</div></div></body></html>')
             self.write(f"{prefix}posts/example/index.html", post)
             self.write(f"{prefix}reports/index.html",
                        '<html><body><a class="entry-link" href="/reports/example/">Example</a></body></html>')
@@ -46,6 +50,8 @@ class SiteFixture(unittest.TestCase):
                                "body": "## Intro\n$x=1$\n"})
             self.write(f"{prefix}index.xml", self.feed(language, url))
         self.write("js/site-search.fixture.js", "const fixture = 1;")
+        self.write("css/article-reader.min.fixture.css", "/* reader fixture */")
+        self.write("js/article-reader.fixture.js", "/* reader fixture */")
         self.write("reports/report.css", ":root { --paper: white; }")
         self.write("reports/report.js", "window.RC = function () { return 'white'; };")
         self.write("reports/example/index.html", self.report())
@@ -93,6 +99,10 @@ class SiteFixture(unittest.TestCase):
 
     def test_valid_complete_fixture(self):
         self.assertEqual([], self.errors())
+
+    def test_reader_contract_runs_through_the_site_check(self):
+        self.replace("posts/example/index.html", "data-article-content", "data-other-content")
+        self.assert_error("expected one article content container inside the reader")
 
     def test_regional_language_tags_and_empty_canonical_override(self):
         self.replace("posts/example/index.html", 'lang="zh"', 'lang="zh-CN"')
@@ -313,6 +323,127 @@ class SiteFixture(unittest.TestCase):
         self.assertEqual([], rss_errors(self.root, documents, SITE, self.pages, limit=1))
         self.pages[0]["front"]["hiddeninrss"] = True
         self.assertEqual([], rss_errors(self.root, documents, SITE, self.pages))
+
+
+class ArticleReaderChecks(unittest.TestCase):
+    """Small DOM relationships, without snapshots of article prose or styling."""
+    assets = ('<link rel="stylesheet" href="/css/article-reader.min.fixture.css">'
+              '<script src="/js/article-reader.fixture.js" defer></script>')
+    toc = ('<details data-article-toc><summary>Contents</summary><div data-reader-scroll>'
+           '<div data-reader-list><nav><ol><li><a href="#intro">Intro</a>'
+           '<ol><li><a href="#detail">Detail</a></li></ol></li></ol></nav>'
+           '</div></div></details>')
+
+    def setUp(self):
+        self.public = Path("/reader-fixture/public")
+        self.file = self.public / "posts/example/index.html"
+        self.pages = [{"url": SITE + "/posts/example/", "section": "posts", "kind": "page"}]
+        self.html = ('<html><head>' + self.assets + '</head><body><h2 id="outside">Outside</h2>'
+                     '<div data-article-reader data-has-toc>' + self.toc +
+                     '<article><div class="post-content" data-article-content>'
+                     '<h2 id="intro">Intro</h2><h3 id="detail">Detail</h3>'
+                     '<p id="explanation">An explicit non-anchor reference.</p>'
+                     '</div></article></div></body></html>')
+
+    def errors(self, html=None, pages=None, extra=None):
+        documents = {self.file: Document(self.html if html is None else html)}
+        documents.update({self.public / name: Document(text) for name, text in (extra or {}).items()})
+        return article_reader_errors(self.public, documents, self.pages if pages is None else pages)
+
+    def assert_failure(self, html, message):
+        self.assertIn(message, "\n".join(self.errors(html)))
+
+    def with_note(self, reference="explanation", backlink=None):
+        backlink = reference if backlink is None else backlink
+        note = (f'<aside class="article-note" id="note" data-article-note-ref="{reference}"><p id="note-text">A note.</p>'
+                f'<a class="article-note-back" href="#{backlink}">Return</a></aside>')
+        return self.html.replace('</div></article>', note + '</div></article>')
+
+    def test_valid_nested_toc_and_non_anchor_sidenote_reference(self):
+        self.assertEqual([], self.errors(self.with_note()))
+        encoded = self.with_note().replace('id="detail"', 'id="细节"').replace('href="#detail"', 'href="#%E7%BB%86%E8%8A%82"')
+        self.assertEqual([], self.errors(encoded))
+
+    def test_no_toc_and_empty_articles_remain_valid(self):
+        no_toc = self.html.replace(self.toc, "").replace(" data-has-toc", "")
+        self.assertEqual([], self.errors(no_toc))
+        empty = '<html><head>' + self.assets + '</head><body><div data-article-reader></div></body></html>'
+        self.assertEqual([], self.errors(empty))
+
+    def test_existing_wrong_toc_targets_fail(self):
+        for target in ("outside", "explanation"):
+            with self.subTest(target=target):
+                self.assertIn(target, Document(self.html).ids)
+                self.assert_failure(self.html.replace('href="#intro"', f'href="#{target}"'),
+                                    "TOC target must be an H2–H4 heading inside article content")
+        self.assert_failure(self.html.replace('<h2 id="intro">Intro</h2>', '<h1 id="intro">Intro</h1>'),
+                            "TOC target must be an H2–H4 heading inside article content")
+
+    def test_toc_requires_local_fragments_and_list_items(self):
+        for href in ("#", SITE + "/posts/example/#intro", "/other/#intro"):
+            with self.subTest(href=href):
+                self.assert_failure(self.html.replace('href="#intro"', f'href="{href}"'),
+                                    "TOC links must use nonempty local heading fragments")
+        self.assert_failure(self.html.replace('<li><a href="#detail">Detail</a></li>', '<a href="#detail">Detail</a>'),
+                            "TOC heading links must belong to ordered list items")
+
+    def test_toc_requires_only_its_functional_containers(self):
+        for old, new in (("data-reader-list", "data-other-list"), ("data-reader-scroll", "data-other-scroll"),
+                         ("<summary>Contents</summary>", "<p>Contents</p>"),
+                         ("details", "section")):
+            with self.subTest(old=old):
+                self.assert_failure(self.html.replace(old, new), "TOC needs details/summary")
+        self.assert_failure(self.html.replace('<a href="#intro">Intro</a>', '').replace('<a href="#detail">Detail</a>', ''),
+                            "TOC must contain heading links")
+
+    def test_toc_flag_and_reader_containers_must_match(self):
+        self.assert_failure(self.html.replace(" data-has-toc", ""), "TOC presence must match data-has-toc")
+        self.assert_failure(self.html.replace(self.toc, ""), "TOC presence must match data-has-toc")
+        self.assert_failure(self.html.replace(self.toc, self.toc * 2), "TOC presence must match data-has-toc")
+        self.assert_failure(self.html.replace("data-article-content", "data-other-content"),
+                            "expected one article content container inside the reader")
+        self.assert_failure(self.html.replace("data-article-reader", "data-other-reader"),
+                            "expected one article reader root")
+
+    def test_sidenote_reference_must_be_in_content_outside_its_note(self):
+        for reference in ("absent", "outside", "note", "note-text", ""):
+            with self.subTest(reference=reference):
+                self.assert_failure(self.with_note(reference), "sidenote reference must identify an element in article content outside the note")
+        self.assert_failure(self.with_note().replace('data-article-note-ref="explanation"', ''),
+                            "sidenote reference must identify an element in article content outside the note")
+
+    def test_sidenote_return_must_match_even_when_both_ids_exist(self):
+        wrong = self.with_note(backlink="intro")
+        self.assertIn("intro", Document(wrong).ids)
+        self.assert_failure(wrong, "sidenote return link must match its declared reference")
+        self.assert_failure(self.with_note().replace('<a class="article-note-back" href="#explanation">Return</a>', ''),
+                            "sidenote return link must match its declared reference")
+
+    def test_reader_assets_load_once_and_head_scripts_wait_for_dom(self):
+        for asset in ('<link rel="stylesheet" href="/css/article-reader.min.fixture.css">',
+                      '<script src="/js/article-reader.fixture.js" defer></script>'):
+            with self.subTest(asset=asset):
+                self.assert_failure(self.html.replace(asset, ''), "stylesheet and script exactly once")
+                self.assert_failure(self.html.replace(asset, asset * 2), "stylesheet and script exactly once")
+        for change in ('', ' async'):
+            with self.subTest(change=change):
+                self.assert_failure(self.html.replace(' defer', change), "script in head must wait for the document")
+        self.assertEqual([], self.errors(self.html.replace(' defer', ' type="module"')))
+
+    def test_reader_leaks_fail_on_non_articles_including_posts_section(self):
+        for path, fragment in (("index.html", self.assets), ("about/index.html", '<div data-article-reader></div>'),
+                               ("search/index.html", self.assets), ("reports/example/index.html", self.assets),
+                               ("posts/index.html", self.assets)):
+            with self.subTest(path=path):
+                section = {"url": SITE + "/posts/", "section": "posts", "kind": "section"}
+                errors = self.errors(pages=self.pages + [section], extra={path: fragment})
+                self.assertIn("only allowed on regular post pages", "\n".join(errors))
+
+    def test_native_permalink_and_inert_examples_do_not_create_false_alarms(self):
+        self.file = self.public / "journal/renamed/index.html"
+        self.pages[0]["url"] = SITE + "/journal/renamed/"
+        self.assertEqual([], self.errors(extra={"index.html": '<template>' + self.html + '</template>'
+                                              '<script>const example = "data-article-reader";</script>'}))
 
 
 class ReportAdapterTests(unittest.TestCase):
