@@ -1,0 +1,1469 @@
+<script>
+// 数据层 · window.RPT（键名 snake_case 英文；图内一切数字从这里取，宁缺勿编）
+// 定性示意数据在对应图表模块内生成并标注；本表只放事实源里有的硬数字与口径。
+window.RPT = {
+  // ε 裁剪界（事实一）：GRPO 调过的 token 级 vs GSPO 序列级（论文 §5 实验设置）
+  eps: {
+    grpo: { low: 0.2, high: 0.27 },     // token 级，精心调过
+    gspo: { low: 3e-4, high: 4e-4 },    // 序列级几何平均比率
+  },
+  // MoE 现场（§1）：48 层 Qwen3-30B-A3B，每次梯度更新约 10% 专家激活不同
+  moe: { layers: 48, model: "Qwen3-30B-A3B", expertDrift: 0.10 },
+  // 反直觉实验（事实二）：GSPO 被裁 token 比例高约两个数量级，效率反而更好
+  clipGapOrders: 2,
+  benchmarks: ["AIME'24", "LiveCodeBench", "CodeForces"],
+  // 实验设置：冷启动 + 每个 rollout batch 切 4 个 mini-batch（标准 off-policy）
+  setup: { miniBatches: 4, base: "Qwen3-30B-A3B-Base 经 SFT 冷启动" },
+  // 稀释算例（保留意见二）：log(1.5)/10000 → s_i ≈ 1.00004
+  dilution: { drift: 1.5, seqlen: 10000, result: 1.00004 },
+  // 基建红利（论文 §5.4）：序列级似然容忍训推精度差，省训练引擎重算
+  infra: { trainEngine: "Megatron", inferEngines: "SGLang / vLLM" },
+  // ε 推算链条（2026-08-29 新增 §附 的主模块；derived=true 的节点全程标注推算口径）
+  epsChain: {
+    sigma: 0.05, len: 2000, sd: 0.05 / Math.sqrt(2000),   // ≈1.1e-3 ≈ 1/45
+    nodes: [
+      { v: "σ/√L ≈ 1.1e-3", cap: "平均后漂移标准差", kid: "K17",
+        sub: "σ=5%、L=2000、各 token 漂移近似独立：平均后标准差缩到 σ/√L ≈ 1/45。i.i.d. 假设有水分——漂移成片相关，真实缩小到不了 √L，但下游结论只会更强。" },
+      { v: "×667", cap: "0.2 / 3e-4 收窄倍数", kid: "K17",
+        sub: "给几乎不动的 s_i 配 ±0.2 的带，裁剪等于不存在；所以收到万分之几：0.2 / 3e-4 ≈ 667，三个数量级就是这么来的。" },
+      { v: "≈15×", cap: "√L/667：相对波动反而更窄", kid: "K18",
+        sub: "第一笔账：波动只缩约 45 倍，带缩 667 倍；拿各自波动当尺子，GSPO 的带比 GRPO 窄约 15 倍（45/667），s_i 出界容易得多。" },
+      { v: "0.27σ", cap: "3e-4 折算成波动倍数", kid: "K18",
+        sub: "0.0003 / (0.05/45) ≈ 0.27σ：σ=5% 高斯假设下 GRPO 的 0.2 是 4σ（单 token 出界万分之几），GSPO 的 3e-4 是 0.27σ（每条 response 过半概率整条出局）。" },
+      { v: "≈100×", cap: "× 整条算账 = 总裁剪量", kid: "K18",
+        sub: "第二笔账：GRPO 一个 token 出界只废自己，GSPO 出界一次废整条几千 token。两笔账相乘 ≈ 一百倍——与论文图 2 实测约两个数量级对上（实测见 K9）。" },
+    ],
+    frame: [
+      { v: "ε ≈ k·σ/√L", cap: "推断框架：带 = 日常波动的小倍数", kid: "K19",
+        sub: "裁剪范围的工作是放过正常波动、拦住异常波动，所以定在 s_i 日常波动幅度的一个小倍数上。论文未披露选取过程，本框架为推断。" },
+      { v: "k ≈ 0.27", cap: "3e-4 相当于只放过 1/4 日常波动", kid: "K19",
+        sub: "σ/√L ≈ 0.0011，论文的 3e-4 / 0.0011 ≈ 0.27——很严的筛选，与实测「裁掉百分之几十 token」互相印证。" },
+      { v: "3 个耦合", cap: "off-policy 程度 / 长度 L / 裁剪力度", kid: "K19",
+        sub: "3e-4 不能照搬：数据越陈旧 σ 越大带要放宽；L 越长波动越小同样的 ε 越严（32k vs 2k 差约 4 倍）；最优裁剪力度没有公开数据只能自己扫参。" },
+    ],
+  },
+  // 关键数字仪表盘（§0 metric strip；v 显示值，k 口径，drill 下钻）
+  metrics: [
+    { v: "3e-4 / 4e-4", k: "GSPO 序列级裁剪界 ε_low / ε_high", kid: "K7" },
+    { v: "0.2 / 0.27", k: "GRPO token 级裁剪界（精心调过）", kid: "K7" },
+    { v: "≈×667", k: "两个 ε 家族的数量级差（0.2/3e-4，近三个数量级）", kid: "K8" },
+    { v: "≈10%", k: "48 层 MoE 每次梯度更新的专家激活漂移", kid: "K1" },
+    { v: "+100×", k: "GSPO 被裁 token 比例反而高约两个数量级", kid: "K9" },
+    { v: "3/3", k: "AIME'24 · LiveCodeBench · CodeForces 三条曲线全胜", kid: "K9" },
+  ],
+};
+
+</script>
+<script>
+// 通用工具
+window.U = (() => {
+  const TAU = Math.PI * 2;
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const smooth = t => t * t * (3 - 2 * t);
+  const ease = (cur, tgt, dt, dur) => cur + (tgt - cur) * (1 - Math.exp(-dt / dur));
+
+  function makeRng(seed) {
+    let s = seed >>> 0;
+    return () => {
+      s += 0x6d2b79f5; let t = s;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  // Professional palette — white surface, deep-navy ink, electric-blue accent.
+  // NOTE key semantics: `red` is the LEGACY ACCENT SLOT (now electric blue) so existing
+  // accent usages recolor automatically; true negatives (declines/crashes/missing)
+  // must use PAL.neg — audited per chart.
+  const PAL = {
+    paper: RC("--paper"), hi: RC("--paper-hi"), ink: RC("--ink"), inkMd: RC("--ink-md"), inkLo: RC("--ink-lo"),
+    line: RC("--line"), lineLo: RC("--line-lo"), red: RD("#2251ff"), redHi: RD("#1233b8"),
+    blue: RD("#7a45c9"), copper: RD("#b07a10"), green: RD("#008a6d"), gold: RD("#b07a10"),
+    neg: RD("#c22f4e"), accent: RD("#2251ff"), navy: RC("--ink"),
+  };
+  const SERIES = [PAL.red, PAL.blue, PAL.copper, PAL.green];
+
+  // HiDPI canvas 尺寸绑定
+  function bindCanvas(canvas) {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const fit = () => {
+      const r = canvas.getBoundingClientRect();
+      canvas.width = Math.round(r.width * dpr);
+      canvas.height = Math.round(r.height * dpr);
+      const ctx = canvas.getContext("2d");
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      return { w: r.width, h: r.height, cx: r.width / 2, cy: r.height / 2 };
+    };
+    return { fit, ctx: canvas.getContext("2d") };
+  }
+
+  // 3D 投影
+  function project(pt, view, cam = {}) {
+    const yaw = cam.yaw ?? 0, pitch = cam.pitch ?? 0;
+    const scale = cam.scale ?? Math.min(view.w, view.h) * 0.24;
+    const dist = cam.distance ?? 3.8;
+    const cy = Math.cos(yaw), sy = Math.sin(yaw);
+    const cp = Math.cos(pitch), sp = Math.sin(pitch);
+    let x = pt.x * cy - pt.z * sy;
+    let z = pt.x * sy + pt.z * cy;
+    let y = pt.y * cp - z * sp;
+    z = pt.y * sp + z * cp;
+    const p = dist / (dist + z);
+    return { x: (cam.ox ?? view.cx) + x * scale * p, y: (cam.oy ?? view.cy) + y * scale * p, z, p };
+  }
+
+  // 点阵晕染场（色彩可调）
+  function dotField(ctx, x0, y0, w, h, opt = {}) {
+    const gap = opt.gap ?? 12;
+    const color = opt.color ?? PAL.red;
+    const density = opt.density ?? ((x, y) => 1 - y); // 0..1
+    ctx.save(); ctx.fillStyle = color;
+    for (let y = y0; y < y0 + h; y += gap) {
+      const off = (Math.round((y - y0) / gap) % 2) ? gap / 2 : 0;
+      for (let x = x0; x < x0 + w; x += gap) {
+        const u = (x - x0 + off) / w, v = (y - y0) / h;
+        const d = clamp(density(u, v), 0, 1);
+        if (d < 0.03) continue;
+        ctx.globalAlpha = clamp(0.05 + d * 0.5, 0, 0.62);
+        const r = 0.6 + d * gap * 0.26;
+        ctx.beginPath(); ctx.arc(x + off, y, r, 0, TAU); ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+
+  // ── 数字滚动（count-up，ease-out cubic；html:true 时按 innerHTML 写入）──
+  function countUp(el, { from = 0, to = 1, dur = 1100, html = false, fmt = v => Math.round(v).toLocaleString("en-US") } = {}) {
+    let raf = 0, t0 = null;
+    const tick = ts => {
+      if (t0 == null) t0 = ts;
+      const t = clamp((ts - t0) / dur, 0, 1);
+      const e = 1 - Math.pow(1 - t, 3);
+      if (html) el.innerHTML = fmt(lerp(from, to, e));
+      else el.textContent = fmt(lerp(from, to, e));
+      if (t < 1) raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }
+
+  const fmt = {
+    b: v => v == null ? "—" : "$" + (v >= 100 ? v.toFixed(0) : v.toFixed(1)) + "B",
+    pct: v => (v > 0 ? "+" : "") + v.toFixed(v % 1 ? 1 : 0) + "%",
+    n: v => v.toLocaleString("en-US"),
+  };
+
+  // ── 下钻数据卡 ──
+  const drill = document.getElementById("drill-card");
+  let drillOpen = false;
+  function showDrill({ title, value, delta, sub, source, x, y }) {
+    drill.innerHTML = `<button class="d-close">✕</button>
+      <div class="d-title">${title}</div>
+      <div class="d-val">${value}${delta != null ? ` <span class="${delta >= 0 ? "pos" : "neg"}" style="font-size:15px">${fmt.pct(delta)}</span>` : ""}</div>
+      ${sub ? `<div class="d-sub">${sub}</div>` : ""}
+      ${source ? `<div class="d-src">Source · ${source}</div>` : ""}`;
+    drill.hidden = false; drillOpen = true;
+    const r = drill.getBoundingClientRect();
+    let left = clamp(x + 14, 8, window.innerWidth - r.width - 8);
+    let top = clamp(y - r.height - 14, 8, window.innerHeight - r.height - 8);
+    if (y - r.height - 14 < 8) top = clamp(y + 18, 8, window.innerHeight - r.height - 8);
+    drill.style.left = left + "px"; drill.style.top = top + "px";
+    drill.querySelector(".d-close").onclick = hideDrill;
+  }
+  function hideDrill() { drill.hidden = true; drillOpen = false; }
+  document.addEventListener("click", e => {
+    if (drillOpen && !drill.contains(e.target)) {
+      // 允许触发元素自身处理
+      if (!e.target.closest("[data-drill-keep]")) hideDrill();
+    }
+  }, true);
+
+  // ── 悬浮提示 ──
+  const tip = document.createElement("div");
+  tip.className = "tip"; document.body.appendChild(tip);
+  function showTip(html, x, y) {
+    tip.innerHTML = html; tip.style.opacity = 1;
+    tip.style.left = clamp(x + 12, 4, window.innerWidth - 220) + "px";
+    tip.style.top = (y - 34) + "px";
+  }
+  function hideTip() { tip.style.opacity = 0; }
+
+  // ── 图表外框 ──
+  function frame(el, { title, sub, src }) {
+    const head = document.createElement("div");
+    if (title) head.innerHTML = `<p class="chart-title">${title}</p>${sub ? `<p class="chart-sub">${sub}</p>` : ""}`;
+    el.appendChild(head);
+    const body = document.createElement("div");
+    el.appendChild(body);
+    if (src) {
+      const s = document.createElement("p");
+      s.className = "chart-src"; s.textContent = "Source · " + src;
+      el.appendChild(s);
+    }
+    return body;
+  }
+
+  return { TAU, clamp, lerp, smooth, ease, makeRng, PAL, SERIES, bindCanvas, project, dotField, countUp, fmt, showDrill, hideDrill, showTip, hideTip, frame };
+})();
+
+</script>
+<script>
+// 出处登记 · K 锚点表（每条关键数字都能对回这里）
+// 等级：paper primary（论文一手）> book primary（书/教材一手）> secondary（二手/本地教材，已回对）
+//      > derived（推算/作者判断，已标注）
+window.RPT_SOURCES = [
+  { id: "K1", cat: "paper",
+    fact: "Routing Replay 补丁与其起因：48 层 Qwen3-30B-A3B，每做一次梯度更新，同一 rollout 样本在新策略下激活的专家约 10% 与旧策略不同；token 级比率剧烈波动，GRPO 不收敛。补丁代价：额外显存与通信开销，且强制新策略走旧路由限制模型容量",
+    cite: "GSPO 论文 arXiv:2507.18071v2（2025-07），§1 引言" },
+  { id: "K2", cat: "paper",
+    fact: "即便有 Routing Replay，大模型长回答任务上 GRPO 仍发生不可逆模型崩溃：回退 checkpoint、细调裁剪范围、延长生成长度、换 RL query 均无法恢复",
+    cite: "GSPO 论文 arXiv:2507.18071v2（2025-07），§1 引言" },
+  { id: "K3", cat: "book",
+    fact: "重要性采样失效现场的两个具体描述：单个大比率 token 可主导整个更新；同一 response 内部 token 被各自独立裁剪，学习信号被切碎",
+    cite: "RLHF Book 第 6 章（natolambert/rlhf-book），GSPO/CISPO 小节；本地 book-zh/chapters/06-policy-gradients.md" },
+  { id: "K4", cat: "derived",
+    fact: "IS 恒等式 E_πtar[f]=E_πbeh[w·f] 的成立条件是 N≫1 的平均：单样本乘比率 w 只是给 f 乘了一个高方差随机数；GRPO 每个 token 的比率都是拿单样本对单步分布做「校正」——这是博客沿用 GSPO 论文 §2 的批评角度，论文的 IS 论证是直觉性的、非形式化",
+    cite: "GSPO 论文 arXiv:2507.18071v2 §2 的论证框架；「单样本不构成 IS 校正」为博客转述的判据" },
+  { id: "K5", cat: "paper",
+    fact: "GSPO 目标函数与序列级比率：s_i(θ) = (π_θ(y_i|x)/π_θold(y_i|x))^(1/|y_i|)，即逐 token 对数比率算术平均再取 exp；1/|y_i| 长度归一化不可省，否则 ε 无法统一设定。advantage 仍为组内归一化 Â_i，整条 response 共享",
+    cite: "GSPO 论文 arXiv:2507.18071v2（2025-07），公式 6–7" },
+  { id: "K6", cat: "paper",
+    fact: "梯度视角：GRPO 逐 token 权重经 min-clip 后分布在 (0,1+ε]（Â>0）或 [1−ε,+∞)（Â<0），同一 response 内可差出量级且随训练累积；GSPO 同一 response 所有 token 共享同一标量权重 s_i，逐 token 不等权被消除",
+    cite: "GSPO 论文 arXiv:2507.18071v2（2025-07），公式 8–12" },
+  { id: "K7", cat: "paper",
+    fact: "实验设置：冷启动模型（Qwen3-30B-A3B-Base 经 SFT），每个 rollout batch 切 4 个 mini-batch 做梯度更新（标准 off-policy 场景，比率才会偏离 1）；GRPO 基线裁剪范围 0.2/0.27 为精心调过，GSPO 用 3e-4/4e-4",
+    cite: "GSPO 论文 arXiv:2507.18071v2（2025-07），§5 实验设置" },
+  { id: "K8", cat: "derived",
+    fact: "ε 差三个数量级不是笔误：几何平均把逐 token 涨落平均掉，s_i 天然贴 1 小幅波动；3e-4 容忍带对应平均每 token 约 0.03% 的对数漂移（exp(3e-4)≈1+3e-4）。反过来读：逐 token 各自漂移 20% 是家常便饭，几何平均后只剩万分之三量级",
+    cite: "由 K5/K7 直接换算（博客正文 §证据·事实一）" },
+  { id: "K9", cat: "paper",
+    fact: "反直觉实验事实：GSPO 被裁剪的 token 比例比 GRPO 高约两个数量级（调 ε 改变不了这个量级差），用于训练的 token 更少，训练效率与 benchmark 反而更好——AIME'24 / LiveCodeBench / CodeForces 三条曲线都赢",
+    cite: "GSPO 论文 arXiv:2507.18071v2（2025-07），§5 实验结果" },
+  { id: "K10", cat: "paper",
+    fact: "MoE 不再需要 Routing Replay：序列似然 π_θ(y_i|x) 对路由抖动不敏感（10% 专家更换，单 token 概率可能明显变化，整条序列似然不剧变）；补丁的显存、通信开销全省，模型不再被旧路由束缚",
+    cite: "GSPO 论文 arXiv:2507.18071v2（2025-07），§5 与 MoE 相关小节" },
+  { id: "K11", cat: "paper",
+    fact: "基建红利：训练引擎（Megatron）与推理引擎（SGLang、vLLM）存在精度差异，GRPO 必须用训练引擎重算旧策略似然；序列级似然对精度差容忍度高，GSPO 可直接用推理引擎返回的似然做优化，省掉重算——对 partial rollout、多轮 RL、训推分离架构是实打实的吞吐红利",
+    cite: "GSPO 论文 arXiv:2507.18071v2（2025-07），§5.4" },
+  { id: "K12", cat: "derived",
+    fact: "几何平均稀释算例：一万 token 的 CoT 中某关键 token 概率漂移 50%，对 s_i 的贡献仅 e^(log1.5/10000) ≈ 1.00004，几乎不可见。对训推精度噪声稀释是特性（基建红利来源），对「关键 token 被改掉」的检测稀释是漏洞；GSPO 靠万分之三量级窄带 + 平均漂移做信任域判断",
+    cite: "由 K5 公式直接推算（博客正文 §保留意见二）" },
+  { id: "K13", cat: "paper",
+    fact: "GSPO-token 变体：用 stop-gradient 把序列级权重 s_i（只取数值不回传梯度）与逐 token 项 π_θ/sg[π_θ] 拼接，目标、裁剪条件、理论梯度与 GSPO 完全等价，但允许逐 token 定制 advantage——为多轮 RL 与细粒度奖励留的口子；路线另一端是 VAPO（请回 value model 做 token 级信用分配）",
+    cite: "GSPO 论文 arXiv:2507.18071v2（2025-07），GSPO-token 小节；VAPO 为博客正文援引的对照路线" },
+  { id: "K14", cat: "derived",
+    fact: "GSPO 的 3e-4/4e-4 本身就是不对称边界：右界比左界宽，给强化方向（Â>0 时比率向上突破）多留 33% 空间——可视为序列级版本的 Clip-Higher。论文未讨论该不对称的来历，此观察为博客作者点破",
+    cite: "博客正文 §和 Clip-Higher 的关系（作者观察，2026-08-26）；DAPO Clip-Higher 见 arXiv:2503.14476" },
+  { id: "K15", cat: "secondary",
+    fact: "hands-on-modern-rl 第 16.4 节介绍 GSPO 时公式漏了 1/|y_i| 长度归一化——漏掉它整条论证链就断了；以论文公式 7 为准",
+    cite: "hands-on-modern-rl docs/chapter18_grpo/grpo-family.md（本地仓库，已回对论文原文）" },
+  { id: "K16", cat: "derived",
+    fact: "「单样本批评同样适用于 GSPO 自己」：s_i 也从单条样本算出、同样没有 N≫1 的平均；GSPO 的真正贡献是三件事的合流——单位对齐、方差归一（1/|y|）、等权梯度——是扎实的工程论证，不是定理",
+    cite: "博客正文 §保留意见一（作者判断，2026-08-26）" },
+  { id: "K17", cat: "derived",
+    fact: "方差缩减算术（2026-08-29 扩写）：设一次 mini-batch 更新后平均每 token 对数比率漂移标准差 σ（如 5%），回答长 L，各 token 漂移近似独立，则平均后漂移标准差缩到 σ/√L——L=2000 时约 1/45（≈1.1e-3）；0.2/3e-4 ≈ 667 倍收窄由此而来。假设成色：实际漂移成片相关，真实缩小倍数到不了 √L——但这只会让 K18 的结论更强",
+    cite: "博客正文 §证据·事实一推算补写（2026-08-29）；论文未报告这些统计量" },
+  { id: "K18", cat: "derived",
+    fact: "出界概率演算（2026-08-29 扩写）：波动缩约 45 倍、带缩 667 倍 → 相对各自波动，GSPO 的带窄约 15 倍（√L/667）；σ=5% 高斯假设下 GRPO 的 0.2 ≈ 4σ（单 token 出界概率万分之几），GSPO 的 3e-4 ≈ 0.27σ（每条 response 过半概率整条出局）；× 出界按整条算账 ≈ 总裁剪量一百倍，与论文图 2 实测约两个数量级对上",
+    cite: "博客正文 §证据·事实二推算补写（2026-08-29）；约两个数量级差本身为论文实测（K9）" },
+  { id: "K19", cat: "derived",
+    fact: "ε 选取框架（新增一节）：论文只给 3e-4/4e-4 的结果，没有选取过程、没有消融。推断框架 ε ≈ k·σ/√L：代入 σ=5%、L=2000 得 σ/√L≈0.0011，3e-4 相当于 k≈0.27——只放过约四分之一的日常波动，与实测「裁掉百分之几十 token」互证。三个耦合：off-policy 程度（σ 越大带要越宽）、回答长度（32k 与 2k 的合适取值差约 4 倍）、想要的裁剪力度——换配置就要重新定",
+    cite: "博客正文 §附：裁剪范围是怎么定的（2026-08-29）；框架为推断，非论文内容" },
+];
+
+</script>
+<script>
+// 封面 · 交互式磁带图（COVER.md 四态引擎的等价物：同一「主题原子」的双态视图）
+// 主题原子：一条 response 的逐 token 重要性比率磁带。
+//   GRPO 态：96 根 tick 围绕 w=1 大幅涨落，宽裁剪窗 [0.80, 1.27]，越界 tick 染红（梯度清零）；
+//   GSPO 态：磁带向均值塌缩，只剩一根指针 s_i——它偏离 1 的幅度在自然尺度下看不见，
+//            必须用放大镜（loupe）才能读出 ±3e-4 的裁剪带。
+// 布局（防标题重叠的关键）：磁带左界不取定值，而是按左侧文字块的实际墨水右缘动态测量
+//   （标题逐行 Range 矩形 + 各文字块/按钮的边界矩形，取最大 right）；
+//   宽屏（≥1024）左右分栏；窄屏（<1024）磁带堆叠到文字块下方：放大镜贴右侧、
+//   签栏移左下、scroll-hint 由 CSS 隐藏；纵向空间不足时整幅磁带退化为只留底纹。
+// 交互：点击画布在两态间切换；reduced-motion 直接出 GSPO 静态完成帧。
+(() => {
+  const canvas = document.getElementById("cover-canvas");
+  if (!canvas) return;
+  const { fit } = U.bindCanvas(canvas);
+  const ctx = canvas.getContext("2d");
+  const REDUCE = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const MONO = 'Menlo, Consolas, monospace';
+  const SERIF = RS("--serif");
+  const INK = RC("--ink"), INK_M = RC("--ink-md"), INK_L = RC("--ink-lo");
+  const BLUE = RD("#2251ff"), BLUE_S = RD("#7d9bff"), NEG = RD("#c22f4e"), PAPER = RC("--paper");
+
+  // ── 可复现的逐 token 对数比率（演示实验；同一批样本驱动两种视图）──
+  const N = 96;
+  const rng = U.makeRng(25071807);
+  const logR = [];
+  for (let i = 0; i < N; i++) {
+    const g = (rng() + rng() + rng() - 1.5) * 0.14;            // 主体小幅涨落
+    const spike = rng() < 0.09 ? (rng() - 0.5) * 0.6 : 0;      // 少数大比率 token
+    logR.push(g + spike);
+  }
+  // 均值归零 + 固定小偏置：同一批样本的几何平均必须落在 3e-4/4e-4 带内（封面叙事自洽）
+  const mean0 = logR.reduce((a, b) => a + b, 0) / N;
+  for (let i = 0; i < N; i++) logR[i] = logR[i] - mean0 + 0.00018;
+  const W_T = logR.map(v => Math.exp(v));                       // 逐 token 比率 w_t
+  const S_I = Math.exp(logR.reduce((a, b) => a + b, 0) / N);    // 序列级比率 s_i（几何平均）≈1.00018
+  const G_LO = 0.8, G_HI = 1.27;                                // GRPO 窗（0.2/0.27）
+  const S_LO = 1 - 3e-4, S_HI = 1 + 4e-4;                       // GSPO 窗（3e-4/4e-4）
+  const nClip = W_T.filter(w => w < G_LO || w > G_HI).length;
+
+  let W = 0, H = 0;
+  let k = REDUCE ? 1 : 0;          // 0=GRPO 态, 1=GSPO 态（动画值）
+  let kTarget = REDUCE ? 1 : 0;
+  let t0 = performance.now();
+  let textRight = 0, textBottom = 0;   // 文字块实际墨水范围（每次 refit 重测）
+
+  function measureText() {
+    let right = 0, bottom = 0;
+    // 标题/副标/lede 用 Range 逐行矩形量真实墨水（块级 rect 会撑满容器）
+    [".cover-title", ".cover-sub", ".cover-lede"].forEach(sel => {
+      const el = document.querySelector(sel);
+      if (!el) return;
+      const r = document.createRange();
+      r.selectNodeContents(el);
+      for (const rc of r.getClientRects()) right = Math.max(right, rc.right);
+    });
+    // anchor 有 max-width 封顶，块级 rect 即可；它也是 DOM 流中最低的文本块
+    const anchor = document.querySelector(".cover-anchor");
+    if (anchor) {
+      const rc = anchor.getBoundingClientRect();
+      right = Math.max(right, rc.right);
+      bottom = Math.max(bottom, rc.bottom);
+    }
+    // chips 是 flex 容器会撑满整行，必须逐按钮量右缘
+    document.querySelectorAll(".cover-chips .chip").forEach(c => {
+      right = Math.max(right, c.getBoundingClientRect().right);
+    });
+    textRight = right; textBottom = bottom;
+  }
+
+  function refit() { const v = fit(); W = v.w; H = v.h; measureText(); }
+
+  // ── 布局：宽屏分栏 / 窄屏堆叠；返回 null 表示空间不足（只画底纹）──
+  function layout() {
+    const wide = W >= 1024;
+    if (wide) {
+      const L = Math.max(textRight + 44, 600);
+      const R = W - 70;
+      if (R - L < 200) return null;
+      const yT = H * 0.38, half = H * 0.16;
+      const lr = Math.min(118, (R - L) * 0.30, H * 0.16);
+      return { wide, L, R, yT, half, lr, loupeX: L + (R - L) / 2, loupeY: H * 0.70, loupeCap: "below", sigAlign: "right" };
+    }
+    // 窄屏堆叠：磁带放到文字块下方，half 按可用纵向空间自适应（不足则退化为只留底纹）
+    const L = 36, R = W - 36;
+    if (R - L < 200) return null;
+    const half = Math.min(Math.max(34, H * 0.055), (H - 158 - textBottom) / 2);
+    if (half < 30) return null;
+    const yT = textBottom + half + 56;
+    // 放大镜：直径受「右贴不碰签栏」约束；放不下就退化为无放大镜（指针标签仍在）
+    let lr = Math.min(96, (R - L) * 0.26, H * 0.10);
+    if (yT - lr - 26 < textBottom + 12 || yT + lr > H - 78) lr = 0;
+    const lx = W - lr - 40;
+    return { wide, L, R, yT, half, lr, loupeX: lx, loupeY: yT, loupeCap: "above", sigAlign: "left" };
+  }
+
+  // ── 蓝图底纹：十字网格 + 四角对位标 ──
+  function grid() {
+    ctx.save();
+    ctx.strokeStyle = RA("--ink", .05); ctx.lineWidth = 1;
+    for (let x = 26; x < W; x += 52) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); }
+    for (let y = 26; y < H; y += 52) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
+    ctx.strokeStyle = RA("#2251ff", .55); ctx.lineWidth = 1;
+    const m = 22, l = 12;
+    [[m, m, 1, 1], [W - m, m, -1, 1], [m, H - m, 1, -1], [W - m, H - m, -1, -1]].forEach(([x, y, sx, sy]) => {
+      ctx.beginPath(); ctx.moveTo(x, y + sy * l); ctx.lineTo(x, y); ctx.lineTo(x + sx * l, y); ctx.stroke();
+    });
+    ctx.restore();
+  }
+  // 左侧白晕（仅宽屏分栏需要；右界跟着磁带左界走，保证文字列干净）
+  function wash(lay) {
+    if (!lay || !lay.wide) return;
+    const g = ctx.createLinearGradient(0, 0, lay.L + 24, 0);
+    g.addColorStop(0, RA("--paper", .96));
+    g.addColorStop(0.72, RA("--paper", .84));
+    g.addColorStop(1, RA("--paper", 0));
+    ctx.fillStyle = g; ctx.fillRect(0, 0, lay.L + 24, H);
+  }
+  function halo(text, x, y, align = "left") {
+    ctx.textAlign = align;
+    ctx.lineWidth = 4; ctx.strokeStyle = PAPER; ctx.strokeText(text, x, y);
+    ctx.fillText(text, x, y);
+  }
+
+  function draw(now) {
+    const t = (now - t0) / 1000;
+    k = U.ease(k, kTarget, 1 / 60, 0.10);
+    if (Math.abs(k - kTarget) < 0.002) k = kTarget;
+
+    ctx.clearRect(0, 0, W, H);
+    grid();
+
+    const lay = layout();
+    if (!lay) return;                        // 空间不足：只留底纹
+    const { L, R, yT, half } = lay;
+    const yOf = r => yT - (r - 1) / 0.5 * half;
+    const span = R - L;
+
+    // ── 磁带区标题（窄分栏换短题，防越出画布右缘）──
+    ctx.fillStyle = INK_L; ctx.font = `10px ${MONO}`;
+    const tapeTitle = k < 0.5
+      ? (span < 460 ? "TOKEN TAPE · 逐 token 比率 w_t（96 token 演示）" : "TOKEN TAPE · 一条 response 的逐 token 比率 w_t = π_θ/π_old（演示样本，96 token）")
+      : (span < 460 ? "TOKEN TAPE · 塌缩成一根指针 s_i" : "TOKEN TAPE · 同一条 response · 逐 token 涨落被几何平均塌缩成一根指针 s_i");
+    halo(tapeTitle, L, yT - half - 34);
+
+    // ── GRPO 裁剪窗（随 k 淡出）──
+    if (k < 0.98) {
+      const a = 1 - k;
+      ctx.save();
+      ctx.globalAlpha = a;
+      ctx.fillStyle = RA("#2251ff", .07);
+      ctx.fillRect(L, yOf(G_HI), span, yOf(G_LO) - yOf(G_HI));
+      ctx.strokeStyle = RA("#2251ff", .7); ctx.lineWidth = 1.2;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath(); ctx.moveTo(L, yOf(G_HI)); ctx.lineTo(R, yOf(G_HI)); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(L, yOf(G_LO)); ctx.lineTo(R, yOf(G_LO)); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = BLUE; ctx.font = `bold 10px ${MONO}`;
+      halo("1+ε_high = 1.27", L + 4, yOf(G_HI) - 6);
+      halo("1−ε_low = 0.80", L + 4, yOf(G_LO) + 14);
+      ctx.fillStyle = INK_L; ctx.font = `9.5px ${MONO}`;
+      halo(span < 300 ? "0.2 / 0.27" : "ε = 0.2 / 0.27", R, yOf(G_HI) - 6, "right");
+      ctx.restore();
+    }
+
+    // ── w=1 基线 ──
+    ctx.strokeStyle = INK; ctx.lineWidth = 1.2;
+    ctx.beginPath(); ctx.moveTo(L, yT); ctx.lineTo(R, yT); ctx.stroke();
+    ctx.fillStyle = INK_M; ctx.font = `9.5px ${MONO}`;
+    halo("w = 1 · 策略未变", L + 2, yT + 16);
+
+    // ── 逐 token tick（高度随 k 塌缩；越界染红随 k 褪回墨色）──
+    for (let i = 0; i < N; i++) {
+      const x = L + (i + 0.5) / N * span;
+      const wob = REDUCE || k > 0.98 ? 0 : Math.sin(t * 1.7 + i * 1.3) * 0.006 * (1 - k);
+      const dev = (W_T[i] - 1 + wob) * (1 - k);
+      const yEnd = yT - dev / 0.5 * half;
+      const clipped = W_T[i] < G_LO || W_T[i] > G_HI;
+      const red = clipped ? 1 - k : 0;
+      ctx.strokeStyle = red > 0.5 ? NEG : (clipped ? INK_L : INK_M);
+      ctx.lineWidth = clipped && red > 0.5 ? 2 : 1.3;
+      ctx.beginPath();
+      ctx.moveTo(x, yT);
+      ctx.lineTo(x, Math.min(yEnd, yT - 2));   // 至少留 2px 残桩，磁带仍读作序列
+      ctx.stroke();
+    }
+
+    // ── GRPO 态注记：被裁 token 计数 ──
+    if (k < 0.5) {
+      const a = 1 - k * 2;
+      ctx.save(); ctx.globalAlpha = Math.max(a, 0);
+      const firstClip = W_T.findIndex(w => w < G_LO || w > G_HI);
+      const cx = L + (firstClip + 0.5) / N * span;
+      const cy = yOf(W_T[firstClip]);
+      ctx.strokeStyle = NEG; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.arc(cx, cy, 7, 0, U.TAU); ctx.stroke();
+      ctx.fillStyle = NEG; ctx.font = `bold 10.5px ${MONO}`;
+      if (lay.wide) halo(`红 = 越界 token · 本批 ${nClip}/${N} 被裁（梯度清零）`, L + 2, yT + half + 26);
+      else halo(`红 = 越界 · 本批 ${nClip}/${N} 被裁`, R, yT - half - 34, "right");
+      ctx.restore();
+    }
+
+    // ── GSPO 态：s_i 指针（自然尺度下偏离不可见——这正是论点）──
+    if (k > 0.02) {
+      const a = k;
+      ctx.save(); ctx.globalAlpha = a;
+      const xS = L + span / 2;
+      const pulse = REDUCE ? 0 : Math.sin(t * 2.2) * 1.5;
+      ctx.strokeStyle = BLUE; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(xS, yT); ctx.lineTo(xS, yT - 26 - pulse); ctx.stroke();
+      ctx.beginPath(); ctx.arc(xS, yT - 30 - pulse, 4, 0, U.TAU);
+      ctx.fillStyle = BLUE; ctx.fill();
+      ctx.font = `bold 11px ${MONO}`; ctx.fillStyle = BLUE;
+      const sub = lay.lr > 0
+        ? "偏离 1 仅 " + ((S_I - 1) * 100).toFixed(2) + "% · 自然尺度下看不见，需要放大镜"
+        : "偏离 1 仅 " + ((S_I - 1) * 100).toFixed(2) + "% · 自然尺度下看不见（裁剪带 ±3e-4）";
+      ctx.font = `9.5px ${MONO}`;
+      if (lay.wide && xS + 330 <= W - 40) {
+        halo(`s_i = ${S_I.toFixed(4)}`, xS + 10, yT - 30 - pulse + 4);
+        ctx.fillStyle = INK_L;
+        halo(sub, xS + 10, yT - 14 - pulse);
+      } else {
+        // 窄屏或分栏太窄：标签放指针左边，右对齐
+        halo(`s_i = ${S_I.toFixed(4)}`, xS - 10, yT - 30 - pulse + 4, "right");
+        ctx.fillStyle = INK_L;
+        halo(sub, xS - 10, yT - 14 - pulse, "right");
+      }
+      ctx.restore();
+    }
+
+    // ── GSPO 态：放大镜（loupe）读出 ±3e-4 窄带 ──
+    if (k > 0.02 && lay.lr > 0) {
+      const a = k;
+      ctx.save(); ctx.globalAlpha = a;
+      const lx = lay.loupeX, ly = lay.loupeY, lr = lay.lr;
+      // 虚线引导：磁带 → 放大镜
+      ctx.strokeStyle = BLUE_S; ctx.setLineDash([4, 5]); ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(lx - 40, yT + 24); ctx.lineTo(lx - lr * 0.55, ly - lr * 0.75); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(lx + 40, yT + 24); ctx.lineTo(lx + lr * 0.55, ly - lr * 0.75); ctx.stroke();
+      ctx.setLineDash([]);
+      // 镜面
+      ctx.beginPath(); ctx.arc(lx, ly, lr, 0, U.TAU);
+      ctx.fillStyle = PAPER; ctx.fill();
+      ctx.save(); ctx.clip();
+      // 微缩轴：1±0.0012 映射到镜面宽
+      const mx = v => lx + (v - 1) / 0.0012 * lr * 0.92;
+      // 窄带 [1−3e-4, 1+4e-4]
+      ctx.fillStyle = RA("#2251ff", .13);
+      ctx.fillRect(mx(S_LO), ly - lr, mx(S_HI) - mx(S_LO), lr * 2);
+      ctx.strokeStyle = RA("#2251ff", .85); ctx.lineWidth = 1.1;
+      [S_LO, S_HI].forEach(v => { ctx.beginPath(); ctx.moveTo(mx(v), ly - lr * 0.52); ctx.lineTo(mx(v), ly + lr * 0.52); ctx.stroke(); });
+      // 中轴 1.0000
+      ctx.strokeStyle = INK; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(lx - lr, ly); ctx.lineTo(lx + lr, ly); ctx.stroke();
+      // s_i 指针
+      ctx.strokeStyle = BLUE; ctx.lineWidth = 2.6;
+      ctx.beginPath(); ctx.moveTo(mx(S_I), ly + lr * 0.42); ctx.lineTo(mx(S_I), ly - lr * 0.42); ctx.stroke();
+      ctx.beginPath(); ctx.arc(mx(S_I), ly - lr * 0.46, 3.4, 0, U.TAU); ctx.fillStyle = BLUE; ctx.fill();
+      // 带内刻度标签
+      ctx.font = `8.5px ${MONO}`; ctx.fillStyle = INK_M;
+      ctx.textAlign = "center";
+      ctx.fillText("1−3e-4", mx(S_LO), ly + lr * 0.66);
+      ctx.fillText("1+4e-4", mx(S_HI), ly - lr * 0.58);
+      ctx.fillStyle = BLUE; ctx.font = `bold 9px ${MONO}`;
+      ctx.fillText(`s_i=${S_I.toFixed(4)}`, mx(S_I), ly + lr * 0.86);
+      ctx.restore();
+      // 镜框 + 手柄
+      ctx.beginPath(); ctx.arc(lx, ly, lr, 0, U.TAU);
+      ctx.strokeStyle = INK; ctx.lineWidth = 2.4; ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(lx + lr * 0.71, ly + lr * 0.71); ctx.lineTo(lx + lr * 1.18, ly + lr * 1.18);
+      ctx.strokeStyle = INK; ctx.lineWidth = 5; ctx.lineCap = "round"; ctx.stroke(); ctx.lineCap = "butt";
+      ctx.fillStyle = INK_M; ctx.font = `bold 10px ${MONO}`;
+      if (lay.loupeCap === "below") halo("LOUPE · 微缩轴 1±0.0012 · GSPO 裁剪带", lx, ly + lr * 1.48, "center");
+      else halo("LOUPE · 微缩轴 1±0.0012", lx, ly - lr - 12, "center");
+      ctx.restore();
+    }
+
+    // ── 签栏（随状态切换，QA #21；宽屏右下，窄屏左下）──
+    const sigR = lay.sigAlign === "right";
+    const sx = sigR ? W - 34 : 34, sy = H - 52;
+    ctx.fillStyle = INK_L; ctx.font = `9.5px ${MONO}`;
+    halo("FIG. 1 · ONE RESPONSE, TWO UNITS OF CORRECTION · SCALE NTS", sx, sy, sigR ? "right" : "left");
+    ctx.fillStyle = BLUE; ctx.font = `bold 10px ${MONO}`;
+    halo(kTarget > 0.5
+      ? "STATE · GSPO 序列级 · 窄带 3e-4/4e-4 · CLICK FOR GRPO VIEW"
+      : "STATE · GRPO 逐 token · 宽带 0.2/0.27 · CLICK FOR GSPO VIEW", sx, sy + 16, sigR ? "right" : "left");
+
+    wash(lay); // 最上层压左晕（仅宽屏）
+  }
+
+  function loop(now) {
+    draw(now);
+    if (!REDUCE) requestAnimationFrame(loop);
+  }
+
+  refit();
+  if (REDUCE) {
+    requestAnimationFrame(() => { refit(); draw(performance.now()); });
+  } else {
+    requestAnimationFrame(loop);
+  }
+  window.addEventListener("resize", () => { refit(); if (REDUCE) draw(performance.now()); });
+  if (document.fonts && document.fonts.ready) {
+    document.fonts.ready.then(() => { refit(); if (REDUCE) draw(performance.now()); });  // 字体加载后标题宽度会变，重测
+  }
+  canvas.addEventListener("click", () => {
+    kTarget = kTarget > 0.5 ? 0 : 1;
+    if (REDUCE) { k = kTarget; draw(performance.now()); }
+  });
+  canvas.style.cursor = "pointer";
+})();
+
+</script>
+<script>
+// 签名图表库 · 每张图一个 IIFE + 宿主 div（CHARTS.md §U：模块隔离，单挂不影响其他）
+// 全部手绘 SVG（固定 viewBox 铁律：不量容器实宽）；无 D3 依赖。
+// 演示实验图均由可复现伪随机数实时计算，图内标注；定性示意一律打水印。
+(() => {
+const REDUCE = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const SVGNS = "http://www.w3.org/2000/svg";
+const INK = RC("--ink"), INK_M = RC("--ink-md"), INK_L = RC("--ink-lo");
+const BLUE = RD("#2251ff"), BLUE_S = RD("#7d9bff"), NEG = RD("#c22f4e");
+const LINE = RC("--line"), LINE_LO = RC("--line-lo"), PAPER = RC("--paper");
+const MONO = "Menlo, Consolas, monospace";
+const SERIF = RS("--serif");
+
+function el(tag, attrs, parent) {
+  const n = document.createElementNS(SVGNS, tag);
+  for (const k in attrs) n.setAttribute(k, attrs[k]);
+  if (parent) parent.appendChild(n);
+  return n;
+}
+function txt(parent, x, y, str, o = {}) {
+  const t = el("text", {
+    x, y,
+    "font-size": o.size || 10,
+    "font-family": o.serif ? SERIF : MONO,
+    "font-weight": o.bold ? "700" : "400",
+    "font-style": o.italic ? "italic" : "normal",
+    "text-anchor": o.anchor || "start",
+    fill: o.fill || INK_M,
+  }, parent);
+  if (o.halo !== false) { t.setAttribute("paint-order", "stroke"); t.setAttribute("stroke", PAPER); t.setAttribute("stroke-width", "4"); }
+  t.textContent = str;
+  return t;
+}
+function svgRoot(body, W, H) {
+  const s = el("svg", { viewBox: `0 0 ${W} ${H}` });
+  s.style.width = "100%"; s.style.height = "auto"; s.style.display = "block";
+  body.appendChild(s);
+  return s;
+}
+function drillOn(node, d) {
+  node.classList.add("clickable"); node.setAttribute("data-drill-keep", "");
+  node.style.cursor = "pointer";
+  node.addEventListener("click", e => { e.stopPropagation(); U.showDrill({ ...d, x: e.clientX, y: e.clientY }); });
+}
+function onVisible(host, cb) {
+  if (REDUCE) { cb(); return; }
+  const io = new IntersectionObserver(es => {
+    es.forEach(e => { if (e.isIntersecting) { io.disconnect(); cb(); } });
+  }, { threshold: 0.18 });
+  io.observe(host);
+}
+function fadeIn(g, dur = 700) {
+  if (REDUCE) return;
+  g.style.opacity = 0; g.style.transition = `opacity ${dur}ms ease`;
+  g.getBoundingClientRect(); g.style.opacity = 1;
+}
+function srcOf(kid) {
+  const s = (window.RPT_SOURCES || []).find(x => x.id === kid);
+  return s ? `${s.id} · ${s.cite}` : "";
+}
+function factOf(kid) {
+  const s = (window.RPT_SOURCES || []).find(x => x.id === kid);
+  return s ? s.fact : "";
+}
+
+/* ═══ §0 · 关键数字仪表盘（metric strip，全部可下钻）═══ */
+(() => {
+  const host = document.getElementById("metric-strip");
+  if (!host) return;
+  const body = U.frame(host, {
+    title: "关键数字仪表盘 · 本报告依赖的六个硬数字",
+    sub: "全部可点击下钻 · 口径与出处随数值给出 · K 锚点见文末登记表",
+    src: "GSPO arXiv:2507.18071v2 与作者推算（分级见下钻）",
+  });
+  const strip = document.createElement("div");
+  strip.className = "metric-strip";
+  (window.RPT.metrics || []).forEach(m => {
+    const d = document.createElement("div");
+    d.className = "m"; d.setAttribute("data-drill-keep", "");
+    d.innerHTML = `<div class="v">${m.v}</div><div class="k">${m.k}</div>`;
+    d.addEventListener("click", e => {
+      e.stopPropagation();
+      U.showDrill({ title: `关键数字 · ${m.kid}`, value: m.v, sub: factOf(m.kid), source: srcOf(m.kid), x: e.clientX, y: e.clientY });
+    });
+    strip.appendChild(d);
+  });
+  body.appendChild(strip);
+})();
+
+/* ═══ §0 · ε 数量级标尺（log 轴上的两个裁剪家族）═══ */
+(() => {
+  const host = document.getElementById("magnitude-chart");
+  if (!host) return;
+  const body = U.frame(host, {
+    title: "形状预告：两个 ε 家族隔着三个数量级",
+    sub: "对数轴 · 上道 GSPO 序列级 s_i 的裁剪界 · 下道 GRPO token 级 w_t 的裁剪界 · 点击标记下钻",
+    src: "论文一手 — GSPO arXiv:2507.18071v2 §5 实验设置（K7/K8）",
+  });
+  const W = 880, H = 330, mL = 118, mR = 60;
+  const svg = svgRoot(body, W, H);
+  const xOf = v => mL + (Math.log10(v) + 4) / 4 * (W - mL - mR);   // v ∈ [1e-4, 1]
+  const yG = 108, yR = 218, yAx = 268;
+
+  // 数量级色带（十倍频交替，让「三个数量级」肉眼可见）
+  for (let d = -4; d < 0; d++) {
+    if (d % 2 === 0) continue;
+    el("rect", { x: xOf(Math.pow(10, d)), y: 40, width: xOf(Math.pow(10, d + 1)) - xOf(Math.pow(10, d)), height: yAx - 40, fill: RA("--ink", .035) }, svg);
+  }
+  const decades = [[1e-4, "10⁻⁴"], [1e-3, "10⁻³"], [1e-2, "10⁻²"], [1e-1, "10⁻¹"], [1, "10⁰"]];
+  el("line", { x1: mL, y1: yAx, x2: W - mR + 10, y2: yAx, stroke: INK, "stroke-width": 1.2 }, svg);
+  decades.forEach(([v, lab]) => {
+    el("line", { x1: xOf(v), y1: yAx - 5, x2: xOf(v), y2: yAx + 5, stroke: INK, "stroke-width": 1 }, svg);
+    txt(svg, xOf(v), yAx + 22, lab, { size: 10, fill: INK_M, anchor: "middle" });
+  });
+  txt(svg, W - mR + 10, yAx + 22, "ε", { size: 10.5, fill: INK_M, italic: true, serif: true });
+  // 跨族箭头：GSPO → GRPO ≈ 三个数量级
+  const arrow = el("g", {}, svg);
+  el("line", { x1: xOf(1.2e-3), y1: 62, x2: xOf(0.09), y2: 62, stroke: INK_L, "stroke-width": 1, "stroke-dasharray": "4 4" }, arrow);
+  el("path", { d: `M ${xOf(0.09)} 62 l -8 -4 l 0 8 Z`, fill: INK_L }, arrow);
+  const gapLab = txt(arrow, (xOf(1.2e-3) + xOf(0.09)) / 2, 52, "≈ 三个数量级（0.2 / 3e-4 ≈ ×667）", { size: 10.5, fill: INK, bold: true, anchor: "middle" });
+  drillOn(gapLab, {
+    title: "ε 的三个数量级差", value: "×667",
+    sub: "GRPO token 级 0.2/0.27 对 GSPO 序列级 3e-4/4e-4。完整推导（推算）：平均后漂移标准差缩到 σ/√L（L=2000 约 1/45），给几乎不动的比率配 ±0.2 裁剪等于不存在，所以收到万分之几——0.2/3e-4 ≈ 667。i.i.d. 假设成色与后续出界概率演算见 §4 事实一/事实二（K17/K18）。",
+    source: srcOf("K17"),
+  });
+
+  // 车道标签
+  txt(svg, mL - 10, yG + 4, "GSPO · 序列级", { size: 10.5, fill: BLUE, bold: true, anchor: "end" });
+  txt(svg, mL - 10, yR + 4, "GRPO · token 级", { size: 10.5, fill: INK, bold: true, anchor: "end" });
+  el("line", { x1: mL, y1: yG, x2: W - mR, y2: yG, stroke: LINE, "stroke-width": 1 }, svg);
+  el("line", { x1: mL, y1: yR, x2: W - mR, y2: yR, stroke: LINE, "stroke-width": 1 }, svg);
+
+  const marks = [
+    { v: 3e-4, y: yG, c: BLUE, lab: "ε_low 3e-4", dy: -16, kid: "K7", val: "3e-4" },
+    { v: 4e-4, y: yG, c: BLUE, lab: "ε_high 4e-4", dy: 26, kid: "K7", val: "4e-4" },
+    { v: 0.2, y: yR, c: INK, lab: "ε_low 0.2", dy: -16, kid: "K7", val: "0.2" },
+    { v: 0.27, y: yR, c: INK, lab: "ε_high 0.27", dy: 26, kid: "K7", val: "0.27" },
+  ];
+  const gM = el("g", {}, svg);
+  marks.forEach(m => {
+    const x = xOf(m.v);
+    el("line", { x1: x, y1: m.y - 8, x2: x, y2: m.y + 8, stroke: m.c, "stroke-width": 1 }, gM);
+    el("line", { x1: x, y1: m.y, x2: x, y2: yAx, stroke: m.c, "stroke-width": 0.8, "stroke-dasharray": "2 4", opacity: 0.5 }, gM);
+    const dot = el("circle", { cx: x, cy: m.y, r: 6.5, fill: m.c }, gM);   // 圆点画在引导线之后，保住命中
+    const lab = txt(gM, x, m.y + m.dy, m.lab, { size: 10, fill: m.c, bold: true, anchor: "middle" });
+    const d = { title: `裁剪界 · ${m.lab.split(" ")[0]}`, value: m.val, sub: factOf("K7"), source: srcOf("K7") };
+    drillOn(dot, d); drillOn(lab, d);
+  });
+  onVisible(host, () => fadeIn(gM));
+})();
+
+/* ═══ §1 · MoE 专家漂移：路由抖 10%，token 概率乱跳，序列似然不动 ═══ */
+(() => {
+  const host = document.getElementById("moe-chart");
+  if (!host) return;
+  const body = U.frame(host, {
+    title: "一次梯度更新：约 10% 专家换了，两个尺度后果完全不同",
+    sub: "左：8/48 层路由切片（每层 8 专家，蓝点=该层激活，红圈=本次更新换路由） · 右：同一条 response 的逐 token 概率 vs 序列似然（演示样本） · 点击更新按钮或图元素下钻",
+    src: "论文一手 — GSPO arXiv:2507.18071v2 §1/§5（K1/K10）；右图为演示实验",
+  });
+  // 控件
+  const ctl = document.createElement("div");
+  ctl.className = "fig-controls";
+  ctl.innerHTML = `<button class="f-btn" id="moe-step">再做一次梯度更新 ▸</button>
+    <span class="f-read" id="moe-read">update #0 · 路由漂移 ≈10%/步（48 层全网口径）</span>`;
+  body.appendChild(ctl);
+
+  const W = 880, H = 400;
+  const svg = svgRoot(body, W, H);
+  const rng = U.makeRng(33030);
+  const NL = 8, NE = 8;                 // 8/48 层切片，每层 8 专家
+  const gx = 56, gy = 46, cw = 40, ch = 36;
+  let path = [];                        // 每层激活的专家
+  for (let l = 0; l < NL; l++) path.push(Math.floor(rng() * NE));
+  let prevPath = path.slice();
+  let update = 0;
+  const hist = { tok: [], seq: [] };    // 逐 token 概率漂移 vs 序列似然漂移
+  let tokP = 0.5, seqL = 1.0;
+
+  // 左：路由网格
+  const gGrid = el("g", {}, svg);
+  txt(gGrid, gx, gy - 14, "Qwen3-30B-A3B · 48 层 MoE（8 层切片示意）", { size: 10, fill: INK, bold: true });
+  for (let l = 0; l < NL; l++) {
+    txt(gGrid, gx - 8, gy + l * ch + ch / 2 + 3, `L${l + 1}`, { size: 8.5, fill: INK_L, anchor: "end" });
+    for (let e = 0; e < NE; e++) {
+      el("rect", { x: gx + e * cw, y: gy + l * ch, width: cw - 4, height: ch - 5, fill: "none", stroke: LINE, "stroke-width": 1 }, gGrid);
+    }
+  }
+  const gPath = el("g", {}, svg);
+
+  // 右：两条历史 sparkline
+  const px = 470, pw = 380;
+  const p1 = { y: 76, h: 78 }, p2 = { y: 236, h: 78 };
+  txt(svg, px, p1.y - 26, "逐 token 概率 π_θ(y_t|·)：单步可跳 ±30%（示意）", { size: 10, fill: INK, bold: true });
+  txt(svg, px, p2.y - 26, "序列似然 π_θ(y|x)：平均后几乎不动（演示）", { size: 10, fill: BLUE, bold: true });
+  [p1, p2].forEach(p => {
+    el("rect", { x: px, y: p.y, width: pw, height: p.h, fill: "none", stroke: LINE_LO, "stroke-width": 1 }, svg);
+    el("line", { x1: px, y1: p.y + p.h / 2, x2: px + pw, y2: p.y + p.h / 2, stroke: LINE, "stroke-width": 0.8, "stroke-dasharray": "2 4" }, svg);
+  });
+  const gHist = el("g", {}, svg);
+
+  function step() {
+    prevPath = path.slice();
+    let flips = 0;
+    path = path.map(e => {
+      if (rng() < 0.10) { flips++; let ne = Math.floor(rng() * NE); if (ne === e) ne = (ne + 1) % NE; return ne; }
+      return e;
+    });
+    update++;
+    // token 概率：大跳；序列似然：小漂（演示样本，量级忠实于「10% 换路由」）
+    tokP = U.clamp(tokP + (rng() - 0.5) * 0.5, 0.08, 0.95);
+    seqL = U.clamp(seqL + (rng() - 0.5) * 0.02, 0.9, 1.1);
+    hist.tok.push(tokP); hist.seq.push(seqL);
+    if (hist.tok.length > 24) { hist.tok.shift(); hist.seq.shift(); }
+    render(flips);
+  }
+
+  function render(flips) {
+    // 路径
+    gPath.innerHTML = "";
+    for (let l = 0; l < NL; l++) {
+      const x = gx + path[l] * cw + (cw - 4) / 2, y = gy + l * ch + (ch - 5) / 2;
+      const changed = path[l] !== prevPath[l];
+      if (l > 0) {
+        const x0 = gx + path[l - 1] * cw + (cw - 4) / 2, y0 = gy + (l - 1) * ch + (ch - 5) / 2;
+        el("line", { x1: x0, y1: y0, x2: x, y2: y, stroke: changed || path[l - 1] !== prevPath[l - 1] ? BLUE_S : RA("#2251ff", .5), "stroke-width": 1.6 }, gPath);
+      }
+      if (changed) el("circle", { cx: x, cy: y, r: 9.5, fill: "none", stroke: NEG, "stroke-width": 1.6 }, gPath);
+      const dot = el("circle", { cx: x, cy: y, r: 5, fill: changed ? NEG : BLUE }, gPath);
+      drillOn(dot, {
+        title: "专家路由漂移", value: "≈10% / 步",
+        sub: factOf("K1"), source: srcOf("K1"),
+      });
+    }
+    // 历史线
+    gHist.innerHTML = "";
+    const n = hist.tok.length;
+    if (n > 1) {
+      const hx = i => px + (i + 0.5) / 24 * pw;
+      const y1 = v => p1.y + p1.h - (v - 0.05) / 0.9 * p1.h;
+      const y2 = v => p2.y + p2.h / 2 - (v - 1) / 0.15 * (p2.h / 2) * 0.9;
+      let d1 = "", d2 = "";
+      for (let i = 0; i < n; i++) {
+        d1 += (i ? "L" : "M") + hx(i).toFixed(1) + " " + U.clamp(y1(hist.tok[i]), p1.y, p1.y + p1.h).toFixed(1);
+        d2 += (i ? "L" : "M") + hx(i).toFixed(1) + " " + U.clamp(y2(hist.seq[i]), p2.y, p2.y + p2.h).toFixed(1);
+      }
+      el("path", { d: d1, fill: "none", stroke: INK_M, "stroke-width": 2 }, gHist);
+      el("path", { d: d2, fill: "none", stroke: BLUE, "stroke-width": 2.4 }, gHist);
+      const e1 = el("circle", { cx: hx(n - 1), cy: U.clamp(y1(hist.tok[n - 1]), p1.y, p1.y + p1.h), r: 3.5, fill: INK_M }, gHist);
+      const e2 = el("circle", { cx: hx(n - 1), cy: U.clamp(y2(hist.seq[n - 1]), p2.y, p2.y + p2.h), r: 4, fill: BLUE }, gHist);
+      const dTok = { title: "逐 token 概率（演示样本）", value: "±30% 量级", sub: "10% 专家更换后，单个 token 的 next-token 概率可明显变化——token 级比率 w_t 因此剧烈波动，GRPO 不收敛。右图数值为演示实验，量级口径见 K1。", source: srcOf("K1") };
+      const dSeq = { title: "序列似然（演示样本）", value: "几乎不动", sub: factOf("K10"), source: srcOf("K10") };
+      drillOn(e1, dTok); drillOn(e2, dSeq);
+    }
+    const read = document.getElementById("moe-read");
+    if (read) read.textContent = `update #${update} · 本步切片内换路由 ${flips}/${NL} 层 · 全网口径 ≈10%`;
+  }
+
+  document.getElementById("moe-step").addEventListener("click", step);
+  for (let i = 0; i < 14; i++) step();   // 预滚 14 步，让两条历史线出场即有形状
+  onVisible(host, () => fadeIn(gPath));
+})();
+
+/* ═══ §1 · IS 收敛实验：恒等式靠 N≫1 的平均成立 ═══ */
+(() => {
+  const host = document.getElementById("is-chart");
+  if (!host) return;
+  const body = U.frame(host, {
+    title: "蒙特卡洛验证：N=1 是随机权重，N≫1 才是校正",
+    sub: "演示实验 · 估计 E[w]（真值=1，log w ~ N(−σ²/2, σ²)，σ=0.9，三条独立链） · 横轴对数 · 点击下钻 · 可重新抽样",
+    src: "推算/演示 — 博客正文 §重要性采样（K4）；数值由可复现伪随机实时计算",
+  });
+  const ctl = document.createElement("div");
+  ctl.className = "fig-controls";
+  ctl.innerHTML = `<button class="f-btn" id="is-roll">重新抽样 ⟳</button>
+    <span class="f-read" id="is-read"></span>`;
+  body.appendChild(ctl);
+
+  const W = 760, H = 380, mL = 56, mR = 30, top = 46, bot = 320;
+  const svg = svgRoot(body, W, H);
+  const NMAX = 300;
+  const xOf = n => mL + Math.log10(n) / Math.log10(NMAX) * (W - mL - mR);
+  const yOf = v => bot - v / 3.2 * (bot - top);
+
+  // 静态层：轴 + 真值线 + N=1 散布区
+  el("line", { x1: mL, y1: bot, x2: W - mR + 8, y2: bot, stroke: INK, "stroke-width": 1.2 }, svg);
+  el("line", { x1: mL, y1: top - 6, x2: mL, y2: bot, stroke: INK, "stroke-width": 1.2 }, svg);
+  [1, 3, 10, 30, 100, 300].forEach(n => {
+    el("line", { x1: xOf(n), y1: bot - 4, x2: xOf(n), y2: bot + 4, stroke: INK, "stroke-width": 1 }, svg);
+    txt(svg, xOf(n), bot + 18, String(n), { size: 9, fill: INK_L, anchor: "middle" });
+  });
+  txt(svg, (mL + W - mR) / 2, H - 12, "样本数 N（对数轴）", { size: 9.5, fill: INK_L, anchor: "middle" });
+  [1, 2, 3].forEach(v => {
+    el("line", { x1: mL - 4, y1: yOf(v), x2: mL, y2: yOf(v), stroke: INK, "stroke-width": 1 }, svg);
+    txt(svg, mL - 8, yOf(v) + 3, v.toFixed(0), { size: 9, fill: INK_L, anchor: "end" });
+  });
+  // 真值
+  el("line", { x1: mL, y1: yOf(1), x2: W - mR + 8, y2: yOf(1), stroke: BLUE, "stroke-width": 1.4, "stroke-dasharray": "6 4" }, svg);
+  const tr = txt(svg, W - mR - 4, yOf(1) - 16, "真值 E[w] = 1", { size: 10, fill: BLUE, bold: true, anchor: "end" });
+  drillOn(tr, { title: "IS 恒等式的成立条件", value: "N≫1", sub: factOf("K4"), source: srcOf("K4") });
+
+  const gDyn = el("g", {}, svg);
+  let seed = 42;
+  function roll() {
+    seed++;
+    const rng = U.makeRng(seed * 7919);
+    const SIG = 0.9;
+    gDyn.innerHTML = "";
+    const cols = [INK_M, INK_L, BLUE_S];
+    let firsts = [];
+    for (let r = 0; r < 3; r++) {
+      let sum = 0, d = "";
+      for (let n = 1; n <= NMAX; n++) {
+        // log w ~ N(−σ²/2, σ²) → E[w]=1
+        const u1 = Math.max(rng(), 1e-9), u2 = rng();
+        const z = Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
+        const w = Math.exp(-SIG * SIG / 2 + SIG * z);
+        sum += w;
+        if (r === 0 && n === 1) firsts.push(w);
+        const est = sum / n;
+        d += (n === 1 ? "M" : "L") + xOf(n).toFixed(1) + " " + yOf(Math.min(est, 3.2)).toFixed(1);
+      }
+      el("path", { d, fill: "none", stroke: cols[r], "stroke-width": r === 0 ? 2.2 : 1.4, opacity: r === 0 ? 1 : 0.75 }, gDyn);
+    }
+    // N=1 散布点（三条链的起点）
+    const g1 = el("g", {}, gDyn);
+    for (let r = 0; r < 3; r++) {
+      const rng1 = U.makeRng(seed * 7919 + r * 131);
+      const u1 = Math.max(rng1(), 1e-9), u2 = rng1();
+      const z = Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
+      const w = Math.exp(-SIG * SIG / 2 + SIG * z);
+      const dot = el("circle", { cx: xOf(1), cy: yOf(Math.min(w, 3.2)), r: 4, fill: NEG }, g1);
+      drillOn(dot, {
+        title: "N=1 · 单样本「校正」", value: "高方差随机数",
+        sub: "单个样本乘上 w 起不到任何校正作用，只是给 f(z) 乘了一个高方差的随机数。GRPO 的每个 token 级比率都是这样的单样本「校正」。",
+        source: srcOf("K4"),
+      });
+    }
+    const lab1 = txt(g1, xOf(1) + 10, top + 6, "N=1：散布在 0.2–4 之间", { size: 9.5, fill: NEG, bold: true });
+    const lab2 = txt(g1, xOf(300) - 6, yOf(1) + 22, "N≫1：三条链都收敛到真值", { size: 9.5, fill: INK_M, anchor: "end" });
+    drillOn(lab1, { title: "单样本误用", value: "不构成 IS 校正", sub: factOf("K4"), source: srcOf("K4") });
+    const read = document.getElementById("is-read");
+    if (read) read.textContent = `seed=${seed} · σ=0.9 · 三条独立链 × ${NMAX} 样本`;
+  }
+  document.getElementById("is-roll").addEventListener("click", roll);
+  roll();
+  onVisible(host, () => fadeIn(gDyn, 900));
+})();
+
+/* ═══ §2 · 几何平均的方差压缩：磁带 → 一根针 ═══ */
+(() => {
+  const host = document.getElementById("geomean-chart");
+  if (!host) return;
+  const body = U.frame(host, {
+    title: "几何平均把涨落压成一根针——ε 才能窄到 3e-4",
+    sub: "演示实验 · 逐 token 对数漂移 σ=0.02 · 上：一条 response 的对数比率磁带 · 下：400 条序列的 s_i 分布（蓝带=±3e-4 裁剪带） · 拖长度滑杆",
+    src: "论文一手 + 演示 — 公式 7（K5）与换算（K8）；数值实时计算",
+  });
+  const LENS = [100, 300, 1000, 3000, 10000];
+  const ctl = document.createElement("div");
+  ctl.className = "fig-controls";
+  ctl.innerHTML = `<span>序列长度 |y|</span><input type="range" min="0" max="4" step="1" value="2" aria-label="sequence length">
+    <span class="f-read" id="gm-read"></span>`;
+  body.appendChild(ctl);
+
+  const W = 880, H = 470;
+  const svg = svgRoot(body, W, H);
+  // 磁带区
+  const tL = 60, tR = W - 50, yT = 96, tHalf = 46;
+  txt(svg, tL, yT - tHalf - 12, "逐 token 对数比率 log(π_θ/π_old) · 一条 response（前 120 token）", { size: 10, fill: INK, bold: true });
+  el("line", { x1: tL, y1: yT, x2: tR, y2: yT, stroke: INK, "stroke-width": 1.1 }, svg);
+  [-0.05, 0, 0.05].forEach(v => {
+    const y = yT - v / 0.07 * tHalf;
+    el("line", { x1: tL - 4, y1: y, x2: tL, y2: y, stroke: INK, "stroke-width": 1 }, svg);
+    txt(svg, tL - 8, y + 3, v === 0 ? "0" : (v > 0 ? "+" : "") + v.toFixed(2), { size: 8.5, fill: INK_L, anchor: "end" });
+    if (v !== 0) el("line", { x1: tL, y1: y, x2: tR, y2: y, stroke: LINE_LO, "stroke-width": 1 }, svg);
+  });
+  const gTape = el("g", {}, svg);
+  // 直方图区
+  const hL = 60, hR = W - 50, hTop = 210, hBot = 400;
+  const XR = 0.012;                                  // s_i 视窗 1±0.012
+  const xOf = v => hL + (v - (1 - XR)) / (2 * XR) * (hR - hL);
+  el("line", { x1: hL, y1: hBot, x2: hR, y2: hBot, stroke: INK, "stroke-width": 1.1 }, svg);
+  [-0.01, -0.005, 0, 0.005, 0.01].forEach(d => {
+    const x = xOf(1 + d);
+    el("line", { x1: x, y1: hBot - 4, x2: x, y2: hBot + 4, stroke: INK, "stroke-width": 1 }, svg);
+    txt(svg, x, hBot + 18, (d > 0 ? "+" : "") + (d * 100).toFixed(1) + "%", { size: 8.5, fill: INK_L, anchor: "middle" });
+  });
+  txt(svg, (hL + hR) / 2, hBot + 40, "s_i 相对 1 的偏离", { size: 9.5, fill: INK_L, anchor: "middle" });
+  // ±3e-4 裁剪带（常显）
+  const band = el("g", {}, svg);
+  el("rect", { x: xOf(1 - 3e-4), y: hTop, width: xOf(1 + 3e-4) - xOf(1 - 3e-4), height: hBot - hTop, fill: RA("#2251ff", .13) }, band);
+  el("line", { x1: xOf(1 - 3e-4), y1: hTop, x2: xOf(1 - 3e-4), y2: hBot, stroke: BLUE, "stroke-width": 1 }, band);
+  el("line", { x1: xOf(1 + 3e-4), y1: hTop, x2: xOf(1 + 3e-4), y2: hBot, stroke: BLUE, "stroke-width": 1 }, band);
+  const bandLab = txt(band, xOf(1 + 3e-4) + 6, hTop + 12, "±3e-4 带", { size: 9, fill: BLUE, bold: true });
+  drillOn(bandLab, { title: "为什么带能这么窄", value: "3e-4", sub: factOf("K8"), source: srcOf("K8") });
+  const gHist = el("g", {}, svg);
+
+  function renderFor(len) {
+    const SIG = 0.02, NS = 400;
+    const rng = U.makeRng(1618);
+    // 磁带：一条样本的前 120 token
+    gTape.innerHTML = "";
+    const logs = [];
+    for (let i = 0; i < len; i++) {
+      const u1 = Math.max(rng(), 1e-9), u2 = rng();
+      const z = Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
+      logs.push(SIG * z);
+    }
+    for (let i = 0; i < Math.min(120, len); i++) {
+      const x = tL + (i + 0.5) / 120 * (tR - tL);
+      const y = yT - U.clamp(logs[i], -0.07, 0.07) / 0.07 * tHalf;
+      el("line", { x1: x, y1: yT, x2: x, y2: y, stroke: INK_M, "stroke-width": 1.4 }, gTape);
+    }
+    // s_i 分布：400 条序列（对数比率均值 → 直接按 N(0,σ²/len) 采样，等价且快）
+    gHist.innerHTML = "";
+    const sd = SIG / Math.sqrt(len);
+    const BINS = 60, counts = new Array(BINS).fill(0);
+    let inBand = 0, overflow = 0;
+    for (let s = 0; s < NS; s++) {
+      const u1 = Math.max(rng(), 1e-9), u2 = rng();
+      const z = Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
+      const m = sd * z;                       // 对数域均值
+      const si = Math.exp(m);
+      if (Math.abs(m) <= 3e-4) inBand++;
+      if (Math.abs(si - 1) >= XR) { overflow++; continue; }
+      counts[Math.min(BINS - 1, Math.floor((si - (1 - XR)) / (2 * XR) * BINS))]++;
+    }
+    const cmax = Math.max(...counts, 1);
+    for (let b = 0; b < BINS; b++) {
+      if (!counts[b]) continue;
+      const x0 = hL + b / BINS * (hR - hL);
+      const hgt = counts[b] / cmax * (hBot - hTop - 24);
+      const inB = Math.abs((1 - XR) + (b + 0.5) / BINS * 2 * XR - 1) <= 3e-4;
+      el("rect", { x: x0 + 0.5, y: hBot - hgt, width: (hR - hL) / BINS - 1, height: hgt, fill: inB ? BLUE : INK_M, opacity: inB ? 1 : 0.75 }, gHist);
+    }
+    const spikeX = xOf(Math.exp(0));
+    el("line", { x1: spikeX, y1: hTop + 4, x2: spikeX, y2: hBot, stroke: INK, "stroke-width": 0.8, "stroke-dasharray": "2 4" }, gHist);
+    const hit = el("rect", { x: hL, y: hTop, width: hR - hL, height: hBot - hTop, fill: "none" }, gHist);
+    drillOn(hit, {
+      title: `s_i 分布 · |y|=${len}`, value: `带内 ${(inBand / NS * 100).toFixed(0)}%`,
+      sub: `400 条演示序列，逐 token 对数漂移 σ=0.02：s_i 标准差 = σ/√|y| = ${sd.toExponential(1)}，${(inBand / NS * 100).toFixed(0)}% 落在 ±3e-4 带内${overflow ? `，${overflow} 条超出视窗` : ""}。序列越长分布越窄——几何平均的方差压缩。真实训练中逐 token 漂移很小，故 s_i 紧贴 1。`,
+      source: srcOf("K8"),
+    });
+    const read = document.getElementById("gm-read");
+    if (read) read.textContent = `|y|=${len.toLocaleString()} · s_i sd≈${sd.toExponential(1)} · ±3e-4 带内 ${(inBand / NS * 100).toFixed(0)}%`;
+  }
+  const slider = ctl.querySelector("input");
+  slider.addEventListener("input", () => renderFor(LENS[+slider.value]));
+  renderFor(1000);
+  onVisible(host, () => { fadeIn(gTape); fadeIn(gHist); });
+})();
+
+/* ═══ §3 · 梯度权重：GRPO 逐 token 不等权 vs GSPO 全序列等权 ═══ */
+(() => {
+  const host = document.getElementById("grad-chart");
+  if (!host) return;
+  const body = U.frame(host, {
+    title: "同一条 response 的 40 个 token：一边各自为战，一边同坐一条船",
+    sub: "梯度权重轴（任意单位） · Â>0 情形 · 左 GRPO：权重=min(w_t,1.2)，越界清零（红✕） · 右 GSPO：全部=s_i · 点击面板下钻",
+    src: "论文一手 — GSPO arXiv:2507.18071v2 公式 8–12（K6）；样本为演示",
+  });
+  const ctl = document.createElement("div");
+  ctl.className = "fig-controls";
+  ctl.innerHTML = `<button class="f-btn" id="gr-roll">换一条样本 ⟳</button><span class="f-read" id="gr-read"></span>`;
+  body.appendChild(ctl);
+
+  const W = 880, H = 370, top = 56, bot = 300;
+  const svg = svgRoot(body, W, H);
+  const NT = 40, YMAX = 1.6;
+  const panels = [
+    { x0: 50, x1: 415, name: "GRPO · 逐 token 权重 w_t", col: INK_M },
+    { x0: 505, x1: 860, name: "GSPO · 共享标量 s_i", col: BLUE },
+  ];
+  const yOf = v => bot - v / YMAX * (bot - top);
+  panels.forEach(p => {
+    txt(svg, (p.x0 + p.x1) / 2, top - 16, p.name, { size: 11.5, fill: INK, bold: true, anchor: "middle", serif: true });
+    el("line", { x1: p.x0, y1: bot, x2: p.x1, y2: bot, stroke: INK, "stroke-width": 1.2 }, svg);
+    el("line", { x1: p.x0, y1: top - 4, x2: p.x0, y2: bot, stroke: INK, "stroke-width": 1.2 }, svg);
+    [0.5, 1.0, 1.5].forEach(v => {
+      el("line", { x1: p.x0 - 4, y1: yOf(v), x2: p.x0, y2: yOf(v), stroke: INK, "stroke-width": 1 }, svg);
+      txt(svg, p.x0 - 8, yOf(v) + 3, v.toFixed(1), { size: 8.5, fill: INK_L, anchor: "end" });
+    });
+  });
+  // 左面板 1+ε 上限虚线
+  el("line", { x1: panels[0].x0, y1: yOf(1.2), x2: panels[0].x1, y2: yOf(1.2), stroke: NEG, "stroke-width": 1, "stroke-dasharray": "4 4" }, svg);
+  txt(svg, panels[0].x1, yOf(1.2) - 6, "1+ε = 1.2 · 越过即清零", { size: 9, fill: NEG, anchor: "end" });
+  const gDyn = el("g", {}, svg);
+  txt(svg, panels[0].x0, H - 14, "演示漂移 σ=0.13 已夸大以便看清权重结构；真实训练中 s_i 通常落在 3e-4 带内，出带则整条 response 被裁（见 §2 图）", { size: 9, fill: INK_L });
+
+  let seed = 7;
+  function roll() {
+    seed++;
+    const rng = U.makeRng(seed * 341);
+    gDyn.innerHTML = "";
+    const ws = [];
+    for (let i = 0; i < NT; i++) {
+      const u1 = Math.max(rng(), 1e-9), u2 = rng();
+      const z = Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
+      ws.push(Math.exp(0.13 * z));
+    }
+    const si = Math.exp(ws.reduce((a, w) => a + Math.log(w), 0) / NT);
+    let zero = 0, wmin = 9, wmax = 0;
+    panels.forEach((p, pi) => {
+      const bw = (p.x1 - p.x0) / NT;
+      for (let i = 0; i < NT; i++) {
+        const x = p.x0 + i * bw + 1;
+        if (pi === 0) {
+          const w = ws[i];
+          if (w > 1.2) {
+            zero++;
+            const xx = x + bw / 2 - 1;
+            const cm = el("path", { d: `M ${xx - 3.5} ${bot + 10} l 7 7 M ${xx + 3.5} ${bot + 10} l -7 7`, stroke: NEG, "stroke-width": 1.6, fill: "none" }, gDyn);
+            drillOn(cm, { title: "被裁 token（梯度清零）", value: "w>1.2 → 0", sub: factOf("K6"), source: srcOf("K6") });
+          } else {
+            wmin = Math.min(wmin, w); wmax = Math.max(wmax, w);
+            const bar = el("rect", { x, y: yOf(w), width: bw - 2, height: bot - yOf(w), fill: INK_M, opacity: 0.8 }, gDyn);
+            drillOn(bar, { title: `token #${i + 1} 的梯度权重`, value: w.toFixed(3), sub: "GRPO：每个 token 乘自己的比率 w_t，同一 response 内可差出量级，且随训练步数累积，后果难以预测。" + factOf("K6"), source: srcOf("K6") });
+          }
+        } else {
+          const bar = el("rect", { x, y: yOf(si), width: bw - 2, height: bot - yOf(si), fill: BLUE, opacity: 0.85 }, gDyn);
+          drillOn(bar, { title: "全序列等权", value: `s_i = ${si.toFixed(4)}`, sub: "同一 response 的所有 token 共享同一标量权重 s_i：每个 token 对更新的贡献只相差自身 ∇log π 的大小，不再有逐 token 随机权重调制。" + factOf("K6"), source: srcOf("K6") });
+        }
+      }
+    });
+    const read = document.getElementById("gr-read");
+    if (read) {
+      const inBand = Math.abs(si - 1) <= 4e-4;
+      read.textContent = `GRPO 权重散布 ${wmin === 9 ? "—" : wmin.toFixed(2)}–${wmax === 0 ? "—" : wmax.toFixed(2)} · 清零 ${zero}/${NT} · GSPO 全=${si.toFixed(4)}`
+        + (inBand ? "（在 3e-4 带内）" : "（已出 3e-4 带 → 实际会被整条裁掉）");
+    }
+  }
+  document.getElementById("gr-roll").addEventListener("click", roll);
+  roll();
+  onVisible(host, () => fadeIn(gDyn));
+})();
+
+/* ═══ §4 · 反直觉事实：裁得多一百倍，效率反而更高 ═══ */
+(() => {
+  const host = document.getElementById("paradox-chart");
+  if (!host) return;
+  const body = U.frame(host, {
+    title: "悖论：用于训练的 token 更少，赢的曲线更多",
+    sub: "左：被裁 token 比例（相对值，对数轴；GRPO=1×） · 右：三条 benchmark 曲线方向（定性示意，非原始数据） · 点击下钻",
+    src: "论文一手 — GSPO arXiv:2507.18071v2 §5（K9）；右侧曲线方向为定性示意",
+  });
+  const W = 880, H = 330;
+  const svg = svgRoot(body, W, H);
+  // 左：对数柱
+  const bL = 70, bTop = 58, bBot = 262;
+  txt(svg, bL, bTop - 18, "被裁 token 比例（对数轴，GRPO=1×）", { size: 10.5, fill: INK, bold: true });
+  const yOf = v => bBot - Math.log10(v) / 2.3 * (bBot - bTop);
+  [1, 10, 100].forEach(v => {
+    el("line", { x1: bL - 4, y1: yOf(v), x2: bL, y2: yOf(v), stroke: INK, "stroke-width": 1 }, svg);
+    txt(svg, bL - 8, yOf(v) + 3, v + "×", { size: 9, fill: INK_L, anchor: "end" });
+    el("line", { x1: bL, y1: yOf(v), x2: 420, y2: yOf(v), stroke: LINE_LO, "stroke-width": 1 }, svg);
+  });
+  el("line", { x1: bL, y1: bBot, x2: 424, y2: bBot, stroke: INK, "stroke-width": 1.2 }, svg);
+  const bars = [
+    { x: 130, v: 1, c: INK_M, lab: "GRPO", note: "1×（基线）" },
+    { x: 300, v: 100, c: BLUE, lab: "GSPO", note: "≈100× · 高两个数量级" },
+  ];
+  const gBars = el("g", {}, svg);
+  bars.forEach(b => {
+    const hgt = Math.max(bBot - yOf(b.v), b.v === 1 ? 3 : 0);   // log 轴上 1× 高度为 0，补 3px 基线残桩
+    const rect = el("rect", { x: b.x, y: bBot - hgt, width: 74, height: hgt, fill: b.c, opacity: b.v === 1 ? 0.75 : 0.95 }, gBars);
+    txt(gBars, b.x + 37, yOf(b.v) - 8, b.note, { size: 10, fill: b.c === BLUE ? BLUE : INK_M, bold: true, anchor: "middle" });
+    txt(gBars, b.x + 37, bBot + 18, b.lab, { size: 10.5, fill: INK, bold: true, anchor: "middle" });
+    drillOn(rect, { title: "被裁 token 比例", value: b.note, sub: factOf("K9"), source: srcOf("K9") });
+  });
+  // 右：三条 benchmark 方向（定性）
+  const px = 510;
+  txt(svg, px, bTop - 18, "benchmark 曲线方向（定性示意）", { size: 10.5, fill: INK, bold: true });
+  const wm = el("g", {}, svg);
+  el("rect", { x: px, y: bTop - 8, width: 176, height: 18, fill: "none", stroke: NEG, "stroke-dasharray": "4 3", "stroke-width": 1 }, wm);
+  txt(wm, px + 6, bTop + 5, "定性示意 · 非原始数据", { size: 8.5, fill: NEG, bold: true });
+  window.RPT.benchmarks.forEach((name, i) => {
+    const y = 108 + i * 62;
+    txt(svg, px, y + 4, name, { size: 10.5, fill: INK, bold: true });
+    // GRPO 基线（墨，平）与 GSPO（蓝，上行）两条迷你曲线
+    const g1 = el("path", { d: `M ${px + 150} ${y} C ${px + 200} ${y + 2}, ${px + 240} ${y - 1}, ${px + 300} ${y + 1}`, fill: "none", stroke: INK_L, "stroke-width": 1.8 }, svg);
+    const g2 = el("path", { d: `M ${px + 150} ${y} C ${px + 200} ${y - 6}, ${px + 250} ${y - 14}, ${px + 300} ${y - 22}`, fill: "none", stroke: BLUE, "stroke-width": 2.4 }, svg);
+    el("circle", { cx: px + 300, cy: y + 1, r: 3, fill: INK_L }, svg);
+    const end = el("circle", { cx: px + 300, cy: y - 22, r: 4, fill: BLUE }, svg);
+    txt(svg, px + 308, y - 20, "GSPO 在上", { size: 9, fill: BLUE, bold: true });
+    txt(svg, px + 308, y + 6, "GRPO", { size: 9, fill: INK_L });
+    drillOn(end, { title: name, value: "GSPO 曲线在上（定性）", sub: "三条曲线都赢：训练效率与 benchmark 表现更好。本图为方向示意，非原始数据。" + factOf("K9"), source: srcOf("K9") });
+  });
+  const verdict = txt(svg, px, 310, "解读：被随机保留的 token 不比被裁的更有用；序列级筛选 = 少而干净", { size: 9.5, fill: INK_M, italic: true, serif: true });
+  drillOn(verdict, { title: "论文的解读", value: "少而干净 > 多而脏", sub: factOf("K9"), source: srcOf("K9") });
+  onVisible(host, () => fadeIn(gBars));
+})();
+
+/* ═══ §6 · 稀释计算器：一处剧变，平均后还剩多少 ═══ */
+(() => {
+  const host = document.getElementById("dilution-chart");
+  if (!host) return;
+  const body = U.frame(host, {
+    title: "稀释计算器：50% 的单点漂移，一万 token 平均后只剩 0.004%",
+    sub: "微缩轴 1±6e-4 · 蓝带 = GSPO 裁剪窗 [1−3e-4, 1+4e-4] · 拖滑杆看单点漂移落在带内还是带外 · 点击读数下钻",
+    src: "推算 — 由公式 7 直接换算（K12）；默认档即博客算例",
+  });
+  const ctl = document.createElement("div");
+  ctl.className = "fig-controls";
+  ctl.innerHTML = `<span>关键 token 漂移 δ</span><input type="range" id="dl-d" min="1" max="100" step="1" value="50" aria-label="drift">
+    <span class="f-read" id="dl-dv">50%</span>
+    <span style="margin-left:18px">序列长度 |y|</span><input type="range" id="dl-n" min="0" max="4" step="1" value="3" aria-label="length">
+    <span class="f-read" id="dl-nv">10,000</span>`;
+  body.appendChild(ctl);
+  const LENS = [500, 2000, 5000, 10000, 32000];
+
+  const W = 880, H = 300;
+  const svg = svgRoot(body, W, H);
+  const mL = 70, mR = 70, y = 150, XR2 = 6e-4;
+  const xOf = v => mL + (v - (1 - XR2)) / (2 * XR2) * (W - mL - mR);
+  // 轴 + 刻度
+  el("line", { x1: mL, y1: y, x2: W - mR, y2: y, stroke: INK, "stroke-width": 1.2 }, svg);
+  [[-6e-4, "−6e-4"], [-3e-4, "−3e-4"], [0, "1.0000"], [3e-4, "+3e-4"], [4e-4, "+4e-4"], [6e-4, "+6e-4"]].forEach(([d, lab]) => {
+    const x = xOf(1 + d);
+    el("line", { x1: x, y1: y - 5, x2: x, y2: y + 5, stroke: INK, "stroke-width": 1 }, svg);
+    txt(svg, x, y + 22, lab, { size: 8.5, fill: INK_L, anchor: "middle" });
+  });
+  txt(svg, (mL + W - mR) / 2, y + 46, "s_i（单点漂移经几何平均后的贡献）", { size: 9.5, fill: INK_L, anchor: "middle" });
+  // 裁剪带（收到轴上方，不穿刻度标签）
+  el("rect", { x: xOf(1 - 3e-4), y: y - 56, width: xOf(1 + 4e-4) - xOf(1 - 3e-4), height: 64, fill: RA("#2251ff", .12) }, svg);
+  el("line", { x1: xOf(1 - 3e-4), y1: y - 60, x2: xOf(1 - 3e-4), y2: y + 8, stroke: BLUE, "stroke-width": 1.4 }, svg);
+  el("line", { x1: xOf(1 + 4e-4), y1: y - 60, x2: xOf(1 + 4e-4), y2: y + 8, stroke: BLUE, "stroke-width": 1.4 }, svg);
+  const bl = txt(svg, xOf(1 + 4e-4) + 8, y - 62, "GSPO 裁剪带", { size: 9.5, fill: BLUE, bold: true });
+  drillOn(bl, { title: "信任域判断靠平均漂移", value: "[1−3e-4, 1+4e-4]", sub: factOf("K12"), source: srcOf("K12") });
+  const gDyn = el("g", {}, svg);
+  const read = document.createElement("p");
+  read.className = "fig-controls";
+  read.style.marginTop = "8px";
+  body.appendChild(read);
+
+  function render() {
+    const d = +document.getElementById("dl-d").value / 100;
+    const n = LENS[+document.getElementById("dl-n").value];
+    document.getElementById("dl-dv").textContent = Math.round(d * 100) + "%";
+    document.getElementById("dl-nv").textContent = n.toLocaleString();
+    const contrib = Math.log(1 + d) / n;
+    const si = Math.exp(contrib);
+    const inside = si >= 1 - 3e-4 && si <= 1 + 4e-4;
+    gDyn.innerHTML = "";
+    const x = U.clamp(xOf(si), mL + 4, W - mR - 4);
+    const col = inside ? (d >= 0.3 ? NEG : INK) : BLUE;
+    el("line", { x1: x, y1: y - 44, x2: x, y2: y + 8, stroke: col, "stroke-width": 3 }, gDyn);
+    const dot = el("circle", { cx: x, cy: y - 50, r: 5, fill: col }, gDyn);
+    const lab = txt(gDyn, x, y - 66, `s_i = ${si.toFixed(6)}`, { size: 11, fill: col, bold: true, anchor: "middle" });
+    const status = inside
+      ? (d >= 0.3 ? "带内 · 局部剧变被稀释放过（保留意见二）" : "带内 · 信任域放行")
+      : "带外 · 整条 response 被裁出梯度";
+    const dObj = {
+      title: "稀释算例", value: si.toFixed(6),
+      sub: `log(1+${Math.round(d * 100)}%)/${n.toLocaleString()} = ${contrib.toExponential(2)} → s_i = ${si.toFixed(6)}。${status}。对训推精度噪声，稀释是特性（基建红利来源）；对关键 token 检测，稀释是漏洞——GSPO 靠极窄带 + 平均漂移做信任域判断。`,
+      source: srcOf("K12"),
+    };
+    drillOn(dot, dObj); drillOn(lab, dObj);
+    read.innerHTML = `算式：s_i = exp(log(${(1 + d).toFixed(2)}) / ${n.toLocaleString()}) = <span class="f-read">${si.toFixed(6)}</span> · <span style="color:${col};font-weight:700">${status}</span>`;
+  }
+  ["dl-d", "dl-n"].forEach(id => document.getElementById(id).addEventListener("input", render));
+  render();
+})();
+
+/* ═══ §7 · 不对称窗：3e-4/4e-4 = 序列级 Clip-Higher ═══ */
+(() => {
+  const host = document.getElementById("asym-chart");
+  if (!host) return;
+  const body = U.frame(host, {
+    title: "没人点破的细节：右界比左界宽 33%",
+    sub: "微缩轴 1±6e-4 · GSPO 裁剪窗 [1−3e-4, 1+4e-4] · 上括弧为 DAPO token 级对照 · 点击下钻",
+    src: "推算/作者观察 — 博客正文 §和 Clip-Higher 的关系（K14）",
+  });
+  const W = 760, H = 310;
+  const svg = svgRoot(body, W, H);
+  const mL = 66, mR = 66, y = 170, XR = 6e-4;
+  const xOf = v => mL + (v - (1 - XR)) / (2 * XR) * (W - mL - mR);
+  el("line", { x1: mL, y1: y, x2: W - mR, y2: y, stroke: INK, "stroke-width": 1.2 }, svg);
+  [[-6e-4, "1−6e-4"], [-3e-4, "1−3e-4"], [0, "1.0000"], [4e-4, "1+4e-4"], [6e-4, "1+6e-4"]].forEach(([d, lab]) => {
+    const x = xOf(1 + d);
+    el("line", { x1: x, y1: y - 5, x2: x, y2: y + 5, stroke: INK, "stroke-width": 1 }, svg);
+    txt(svg, x, y + 22, lab, { size: 8.5, fill: INK_L, anchor: "middle" });
+  });
+  // 窗体：左段墨 tint，右段蓝 tint（不对称一眼可见）；全部收到轴上方，不穿刻度标签
+  el("rect", { x: xOf(1 - 3e-4), y: y - 52, width: xOf(1) - xOf(1 - 3e-4), height: 60, fill: RA("--ink", .10) }, svg);
+  el("rect", { x: xOf(1), y: y - 52, width: xOf(1 + 4e-4) - xOf(1), height: 60, fill: RA("#2251ff", .15) }, svg);
+  [1 - 3e-4, 1 + 4e-4].forEach(v => {
+    el("line", { x1: xOf(v), y1: y - 58, x2: xOf(v), y2: y + 8, stroke: v < 1 ? INK_M : BLUE, "stroke-width": 1.6 }, svg);
+  });
+  el("line", { x1: xOf(1), y1: y - 58, x2: xOf(1), y2: y + 8, stroke: INK, "stroke-width": 1, "stroke-dasharray": "3 4" }, svg);
+  // 尺寸线：左 0.0003 vs 右 0.0004
+  const dim = (v0, v1, yy, lab, col) => {
+    el("line", { x1: xOf(v0), y1: yy, x2: xOf(v1), y2: yy, stroke: col, "stroke-width": 1 }, svg);
+    [v0, v1].forEach(v => { el("line", { x1: xOf(v), y1: yy - 4, x2: xOf(v), y2: yy + 4, stroke: col, "stroke-width": 1 }, svg); });
+    return txt(svg, (xOf(v0) + xOf(v1)) / 2, yy - 7, lab, { size: 9.5, fill: col, bold: true, anchor: "middle" });
+  };
+  const dL = dim(1 - 3e-4, 1, y + 78, "0.0003", INK_M);
+  const dR = dim(1, 1 + 4e-4, y - 70, "0.0004 · 宽 33%", BLUE);
+  // DAPO 对照括弧（顶部幽灵）
+  const gy = 66;
+  el("path", { d: `M ${mL + 40} ${gy + 10} v -6 h ${W - mL - mR - 80} v 6`, fill: "none", stroke: INK_L, "stroke-width": 1, "stroke-dasharray": "4 4" }, svg);
+  const cmp = txt(svg, W / 2, gy - 6, "同方向对照 · DAPO token 级 0.2 / 0.28：右界宽 40%（Clip-Higher）", { size: 9.5, fill: INK_L, anchor: "middle" });
+  // 读数
+  const rd = txt(svg, W / 2, y + 110, "Â>0 时比率向上突破 · 给强化方向多留 33% 空间 = 序列级 Clip-Higher", { size: 10.5, fill: INK, bold: true, anchor: "middle" });
+  const dObj = { title: "不对称边界观察", value: "3e-4 / 4e-4", sub: factOf("K14"), source: srcOf("K14") };
+  [dL, dR, cmp, rd].forEach(n => drillOn(n, dObj));
+  onVisible(host, () => fadeIn(svg));
+})();
+
+/* ═══ §5 · ε 推算链条：σ/√L → ×667 → 15× → 0.27σ → ≈100×，再接 ε ≈ k·σ/√L 框架 ═══ */
+(() => {
+  const host = document.getElementById("eps-chart");
+  if (!host) return;
+  const body = U.frame(host, {
+    title: "ε 选取逻辑推算链：每一步都能算，每一步都是推算",
+    sub: "上排：方差缩减→收窄→相对带窄→出界概率→总裁剪量（K17/K18） · 下排：ε ≈ k·σ/√L 推断框架与三个耦合（K19） · 虚线牌=推算，蓝实线牌=论文实测锚点（K9） · 点击牌面下钻",
+    src: "推算 — 博客 2026-08-29 扩写（K17–K19）；实测锚点 GSPO arXiv:2507.18071v2 图 2（K9）",
+  });
+  const W = 880, H = 306;
+  const svg = svgRoot(body, W, H);
+  const CH = (window.RPT.epsChain || { nodes: [], frame: [] });
+  const gAll = el("g", {}, svg);
+
+  // 口径水印（与悖论图同款纪律）
+  el("rect", { x: W - 232, y: 8, width: 224, height: 18, fill: "none", stroke: NEG, "stroke-dasharray": "4 3", "stroke-width": 1 }, gAll);
+  txt(gAll, W - 226, 21, "全链条为推算 · 非论文原文（K17–K19）", { size: 8.5, fill: NEG, bold: true });
+
+  function plate(x, y, w, h, n, fact) {
+    const g = el("g", {}, gAll);
+    const r = el("rect", {
+      x, y, width: w, height: h, rx: 6, fill: PAPER,
+      stroke: fact ? BLUE : INK_M, "stroke-width": fact ? 1.6 : 1.2,
+      "stroke-dasharray": fact ? "none" : "5 3",
+    }, g);
+    txt(g, x + 10, y + 14, fact ? "实测锚点" : "推算", { size: 7.5, fill: fact ? BLUE : INK_L, bold: true });
+    txt(g, x + w / 2, y + 32, n.v, { size: 13.5, fill: fact ? BLUE : INK, bold: true, anchor: "middle" });
+    txt(g, x + w / 2, y + 47, n.cap, { size: 8, fill: INK_L, anchor: "middle" });
+    drillOn(r, { title: `推算链 · ${n.cap}`, value: n.v, sub: n.sub, source: srcOf(n.kid) });
+    drillOn(g, { title: `推算链 · ${n.cap}`, value: n.v, sub: n.sub, source: srcOf(n.kid) });
+    return g;
+  }
+  function arrow(x0, x1, y) {
+    el("line", { x1: x0, y1: y, x2: x1 - 5, y2: y, stroke: INK_L, "stroke-width": 1 }, gAll);
+    el("path", { d: `M ${x1 - 5} ${y} l -6 -3.5 l 0 7 Z`, fill: INK_L }, gAll);
+  }
+
+  // 上排：五步推导链（σ/√L → ×667 → 15× → 0.27σ → ≈100×）
+  txt(gAll, 30, 46, "推导链 · 事实一/事实二的完整算术（2026-08-29 扩写）", { size: 10, fill: INK, bold: true });
+  const pW = 142, pH = 58, gap = 30, yA = 58;
+  CH.nodes.forEach((n, i) => {
+    const x = 30 + i * (pW + gap);
+    plate(x, yA, pW, pH, n, i === CH.nodes.length - 1);
+    if (i < CH.nodes.length - 1) arrow(x + pW + 3, x + pW + gap - 3, yA + pH / 2);
+  });
+  txt(gAll, 30, yA + pH + 18, "末牌 ≈100× 与论文图 2 实测的约两个数量级对上——推算链在此落回实测锚点。", { size: 8.5, fill: INK_L, italic: true, serif: true });
+
+  // 下排：ε ≈ k·σ/√L 推断框架 → k≈0.27 → 三个耦合
+  const yB = 168;
+  txt(gAll, 30, yB - 12, "推断框架 · 3e-4 不能照搬（本节附录）", { size: 10, fill: INK, bold: true });
+  const fW = 216, fGap = 64;
+  CH.frame.forEach((n, i) => {
+    const x = 30 + i * (fW + fGap);
+    plate(x, yB, fW, 58, n, false);
+    if (i < CH.frame.length - 1) arrow(x + fW + 6, x + fW + fGap - 6, yB + 29);
+  });
+  txt(gAll, 30, yB + 58 + 22, "三个耦合：off-policy 程度（σ 越大带要越宽）· 回答长度（32k vs 2k 差约 4 倍）· 想要的裁剪力度（无公开数据，自行扫参）。", { size: 8.5, fill: INK_L, italic: true, serif: true });
+  onVisible(host, () => fadeIn(gAll));
+})();
+
+})();
+
+</script>
+<script>
+// 主控：滚动引擎 · ◆ 来源按钮 · K 表渲染 · 公式拆解 · 入场动画
+(() => {
+  const REDUCE = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (!REDUCE) document.body.classList.add("motion");
+
+  // ── 封面 chips 平滑滚动 ──
+  document.querySelectorAll("[data-goto]").forEach(b => {
+    b.addEventListener("click", () => {
+      const t = document.querySelector(b.dataset.goto);
+      if (t) t.scrollIntoView({ behavior: REDUCE ? "auto" : "smooth", block: "start" });
+    });
+  });
+
+  // ── 章节入场动画（IO 触发一次，错峰 60ms）──
+  const blocks = document.querySelectorAll(".band .prose, .band .wide, .band .wide.xl");
+  if (!REDUCE) {
+    const io = new IntersectionObserver(es => {
+      es.forEach(e => {
+        if (!e.isIntersecting) return;
+        io.unobserve(e.target);
+        setTimeout(() => e.target.classList.add("in"), 60);
+      });
+    }, { threshold: 0.12 });
+    blocks.forEach(b => io.observe(b));
+  }
+
+  // ── ◆ 来源按钮 → 下钻卡 ──
+  const SRC = {};
+  (window.RPT_SOURCES || []).forEach(s => { SRC[s.id] = s; });
+  const CAT_LABEL = { paper: "论文一手", book: "书/教材一手", secondary: "二手/本地教材", derived: "推算/作者判断" };
+  document.querySelectorAll("button.src").forEach(b => {
+    b.setAttribute("data-drill-keep", "");
+    b.addEventListener("click", e => {
+      e.stopPropagation();
+      const s = SRC[b.dataset.k];
+      if (!s) return;
+      U.showDrill({
+        title: `来源锚点 · ${CAT_LABEL[s.cat] || s.cat}`,
+        value: s.id,
+        sub: s.fact,
+        source: s.cite,
+        x: e.clientX, y: e.clientY,
+      });
+    });
+  });
+
+  // ── 公式拆解区（§2）：点击部件 → 解释栏 ──
+  const PARTS = {
+    si: {
+      t: "s_i · 序列级比率：一条 response 一个数",
+      d: "GRPO 里这个位置是逐 token 的 w_{i,t}，一条 response 有几千个；GSPO 只有一个。min-clip、梯度、裁剪全部以它为单位——「奖励给整条序列，校正也给整条序列」的单位对齐就落在这里。（K5）",
+    },
+    lik: {
+      t: "π_θ(y_i|x) / π_θold(y_i|x) · 整条序列的似然比",
+      d: "分子是整条 response 在当前策略下的似然，分母是采样时旧策略的似然。注意：它也是从单条样本算出的，没有 N≫1 的平均——§6 保留意见一「单样本批评同样适用于 GSPO 自己」就是从这里来的。（K5/K16）",
+    },
+    pow: {
+      t: "指数 1/|y_i| · 长度归一化（不能省）",
+      d: "整条似然比是几千个 token 比率连乘：不归一化，少数几个 token 的似然变化就能让总比率剧烈波动，且不同长度的 response 需要不同裁剪范围，ε 根本没法设。开 |y_i| 次方后 s_i 与序列长度解耦，一个 ε 通吃。本地教材 hands-on-modern-rl 16.4 节漏了这一项——漏掉它整条论证链就断了。（K5/K15）",
+    },
+    exp: {
+      t: "exp · 从对数域还原成比率",
+      d: "对数域平均完再取 exp，数学上等价于几何平均：(∏ r_t)^{1/|y|}。几何平均天然对单点大漂移不敏感——对训推精度噪声这是特性（基建红利），对关键 token 检测这是漏洞（§6 稀释算例）。（K12）",
+    },
+    mean: {
+      t: "(1/|y_i|)·Σ_t · 对数域的算术平均",
+      d: "逐 token 对数比率求平均：涨落相互抵消，方差 ∝ 1/|y|，序列越长均值越稳。这就是 ε 能从 0.2 收窄到 3e-4 的数学来源——平均把「单点漂移」换成了「平均漂移」，信任域判断因此可以用极窄的带。（K8）",
+    },
+    lr: {
+      t: "log(π_θ/π_θold) · 逐 token 对数比率",
+      d: "每一项就是 GRPO 那个 w_{i,t} 取对数。GSPO 没有丢掉 token 级信息——它先把它们平均掉再使用，而不是像 GRPO 那样逐个当成独立的校正权重、逐个裁剪。（K4/K5）",
+    },
+  };
+  const feT = document.getElementById("fe-title");
+  const feD = document.getElementById("fe-desc");
+  document.querySelectorAll("#formula-dissect .f-part").forEach(p => {
+    p.setAttribute("data-drill-keep", "");
+    p.addEventListener("click", e => {
+      e.stopPropagation();
+      document.querySelectorAll("#formula-dissect .f-part.on").forEach(q => q.classList.remove("on"));
+      p.classList.add("on");
+      const d = PARTS[p.dataset.part];
+      if (d && feT && feD) { feT.textContent = d.t; feD.textContent = d.d; }
+    });
+  });
+
+  // ── K 锚点登记表渲染 ──
+  const list = document.getElementById("source-list");
+  if (list) {
+    const CAT_CLASS = { paper: "company", book: "industry", secondary: "broker", derived: "kimi" };
+    (window.RPT_SOURCES || []).forEach(s => {
+      const row = document.createElement("div");
+      row.className = "src-row";
+      row.setAttribute("data-drill-keep", "");
+      row.innerHTML = `<span class="s-fact"><span class="src-cat ${CAT_CLASS[s.cat] || "industry"}">${s.id} · ${CAT_LABEL[s.cat] || s.cat}</span>${s.fact}</span><span class="s-cite">${s.cite}</span>`;
+      row.addEventListener("click", e => {
+        U.showDrill({
+          title: `来源锚点 · ${CAT_LABEL[s.cat] || s.cat}`,
+          value: s.id, sub: s.fact, source: s.cite, x: e.clientX, y: e.clientY,
+        });
+      });
+      list.appendChild(row);
+    });
+  }
+})();
+
+</script>

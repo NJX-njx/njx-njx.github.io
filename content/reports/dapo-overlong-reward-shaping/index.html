@@ -1,0 +1,196 @@
+---
+title: 截断的回答该怎么判 · DAPO Overlong Reward Shaping 交互研报
+description: RL 训练必须有生成长度上限，被截断的回答默认按答错处理——这会把「无法判定」的样本错判成「错」样本，把奖励噪声经组内归一化放大注入训练。DAPO
+  的两个方案：Overlong Filtering 承认不可判定、屏蔽其 loss；Soft Overlong Punishment 在悬崖前修一段线性缓冲坡。机制、公式、配置数值的交互拆解。
+---
+
+<!-- ═══ §0 关键结论 ═══ -->
+<section id="sec-exec" class="band" data-win="exec">
+  <div class="prose">
+    <p class="sec-no">§0 · 关键结论</p>
+    <h2>截断样本的奖励「不可判定」，默认按答错处理会把噪声注入全组</h2>
+    <p class="dek">RL 训练的 rollout 必须有生成长度上限：显存要按最长序列预留，batch 要等最慢的一条写完，一条失控的 response 能拖垮整批吞吐。上限一设，就必然有一部分回答被截断。这些样本该怎么办？默认做法很常见：给惩罚性奖励，按答错处理。DAPO 论文 §3.4 指出，这个默认做法会带来问题——<b>截断样本的错误处理会引入奖励噪声，而且是在组内归一化的放大下注入整个训练过程</b><button class="src" data-k="K1">◆</button>。</p>
+    <p>论文的理由很直白：一个推理过程本身合理，仅仅因为写得太长而被惩罚，这种惩罚会让模型困惑——它无法区分推理是否有效。GRPO 的 advantage 是组内相对排名，<b>任何一条回答的奖励一旦出错，就会影响整组</b><button class="src" data-k="K3">◆</button>。DAPO 的两种修法对应两种态度：<b>Overlong Filtering</b> 承认截断样本「不可判定」，整体屏蔽其 loss<button class="src" data-k="K4">◆</button>；<b>Soft Overlong Punishment</b> 不屏蔽，但把长度本身变成一个连续、可判别的奖励维度<button class="src" data-k="K6">◆</button>。</p>
+  </div>
+  <div class="wide xl"><div id="metric-strip" class="chart-frame"></div></div>
+  <div class="prose">
+    <p>报告按论证链展开：§1 先立长度预算的工程设定（16,384 + 4,096 = 20,480），§2 用一个 8 条回答的算例看清噪声怎么进 advantage，§3 与 §4 分别拆两种方案（含 Equation 13 的三段逐段点击），§5 把它和 Dr.GRPO 的 1/|y|、DAPO 的 token-mean 拼成完整的长度问题图景，§6 看 DAPO 全篇「宁缺毋滥」的设计取向，§7 给出三个判断与三条未决问题。</p>
+    <blockquote class="quote-card">
+      <p class="q-text">一个推理过程本身合理，仅仅因为写得太长而被惩罚，这种惩罚会让模型困惑——它无法区分推理是否有效。</p>
+      <p class="q-who">— <b>DAPO 论文 §3.4</b>，arXiv:2503.14476</p>
+      <div class="q-why"><span class="q-lab">语境</span>截断样本默认按答错处理（reward 记 0 或负分），是 RLVR 训练里的常见默认。
+        <span class="q-lab why">为何重要</span>「惩罚长」与「惩罚错」被混为一谈后，模型会把好的推理方式和「写得长」一起抛弃。</div>
+    </blockquote>
+  </div>
+</section>
+
+<!-- ═══ §1 长度预算 ═══ -->
+<section id="sec-budget" class="band" data-win="budget">
+  <div class="prose">
+    <p class="sec-no">§1 · 无法回避的工程设定</p>
+    <h2>16,384 + 4,096 = 20,480：长度上限不是选择，是必需</h2>
+    <p class="dek">DAPO 的配置（论文 §4.1）：预期最大长度 <b>16,384</b> token，额外保留 <b>4,096</b> token 的缓冲区间，硬性生成上限为 <b>20,480</b><button class="src" data-k="K2">◆</button>。上限一设，截断就必然发生——问题只剩下一个：被截断的回答怎么判。</p>
+  </div>
+  <div class="wide xl"><div id="budget-chart" class="chart-frame"></div></div>
+  <div class="prose">
+    <p>三个数字把本篇的全部讨论定在一条尺子上：<b>12,288</b>（= 16,384 − 4,096）是 Soft Punishment 缓冲坡的起点；<b>16,384</b> 是预期上限，超过即截断；<b>20,480</b> 是硬上限，没有回答能越过。§4 的 Equation 13 与 §2 的噪声算例，都发生在这把尺子上。</p>
+  </div>
+</section>
+
+<!-- ═══ §2 噪声算例 ═══ -->
+<section id="sec-noise" class="band" data-win="noise">
+  <div class="prose">
+    <p class="sec-no">§2 · 噪声是怎么进 advantage 的</p>
+    <h2>一条回答的奖励出错，全组的相对排名都被扭曲</h2>
+    <p class="dek">GRPO 的 advantage 是组内相对排名：同一道题采 G 条回答，减组内均值（除以 std）。这意味着任何一条回答的奖励一旦出错，就会影响整组<button class="src" data-k="K3">◆</button>。举一个具体算例：一道题采 <b>8 条</b>回答，真实情况是 <b>4 对 4 错</b>，其中 <b>2 条</b>「错」其实是被截断的优质推理（如果写完很可能对）。</p>
+  </div>
+  <div class="wide xl"><div id="noise-chart" class="chart-frame"></div></div>
+  <div class="prose">
+    <p>两层扭曲叠在一起。第一层在账面上：按真实质量，组均值 0.5，答对的回答拿到正 advantage，答错的拿到负的；按截断=0 分，截断样本也被算作错误回答，错的算 6 条，<b>组均值被拉低到 0.25</b>——于是所有答对样本的 advantage 被抬高、所有答错样本的 advantage 被减轻，包括那两条真正答错的<button class="src" data-k="K3">◆</button>。</p>
+    <p>第二层在行为上：那两条被截断的优质推理本身，会被作为负样本强化。模型从中学到的不是「要写短一点」，而是「我这种推理方式不对」——这正是论文说的会让模型产生困惑的地方。<b>这两类惩罚混为一谈后，模型会把好的推理方式和「写得长」一起抛弃。</b></p>
+    <div class="note-box">
+      <p><b>机制要点。</b>噪声的放大器是组内归一化本身：advantage 减的是组均值，均值被 2 条误判样本从 0.5 拉到 0.25，全组 8 条的 advantage 全部偏移——不是只有截断样本自己受害。这也是 §3 方案一要「整条屏蔽」而不是「改个分数」的原因：只要它还留在组内统计里，就仍在污染其他样本。</p>
+    </div>
+  </div>
+</section>
+
+<!-- ═══ §3 方案一 · Overlong Filtering ═══ -->
+<section id="sec-filter" class="band" data-win="filter">
+  <div class="prose">
+    <p class="sec-no">§3 · 方案一 · Overlong Filtering</p>
+    <h2>认为截断样本「不可判定」，屏蔽其 loss</h2>
+    <p class="dek">DAPO 的第一种处理方式是：不把截断样本当作错误样本，而是直接不承认它是样本。Overlong Filtering 把被截断回答的 loss 整体屏蔽——这条样本不参与 advantage 估计，也不产生梯度<button class="src" data-k="K4">◆</button>。</p>
+    <p>论文 Figure 5 给出的效果：应用 Overlong Reward Shaping 后，<b>AIME 准确率和 actor 模型的熵都更稳定</b>，训练稳定性明显提升<button class="src" data-k="K5">◆</button>。这一点值得注意：熵的稳定意味着截断噪声本身就在干扰探索动力学——并不只影响 reward 的账面数字。下图为按论文结论做的<b>示意重建</b>（非逐点实测）<button class="src" data-k="K14">◆</button>：</p>
+  </div>
+  <div class="wide xl"><div id="fig5-chart" class="chart-frame"></div></div>
+  <div class="prose">
+    <p>代价同样明显，论文没有展开，博客补充两点<button class="src" data-k="K7">◆</button>：</p>
+    <ul class="cost-list">
+      <li><span class="cost-tag">代价一 · 算力白费</span>一条截断样本的 rollout 成本已经花了——它往往是最长的那条，恰好占用最多算力——屏蔽后一条梯度都没换回来。这与 dynamic sampling 的逻辑相同：都是「用算力换信号质量」，DAPO 全篇都是这个取向（§6）。</li>
+      <li><span class="cost-tag">代价二 · 隐性的幸存者偏差</span>什么样的样本更容易被截断？长题、难题、需要长 CoT 的题。系统性地屏蔽截断样本，等于系统性地降低难题在训练分布中的权重。短期内训练会更稳定，长期代价则是模型可能在最需要长推理的题目上暴露短板。论文没有讨论这个副作用，这是博客作者提出的保留意见。</li>
+    </ul>
+  </div>
+</section>
+
+<!-- ═══ §4 方案二 · Soft Overlong Punishment ═══ -->
+<section id="sec-soft" class="band" data-win="soft">
+  <div class="prose">
+    <p class="sec-no">§4 · 方案二 · Soft Overlong Punishment</p>
+    <h2>悬崖前修一段缓冲坡：长度从二元事件变连续任务</h2>
+    <p class="dek">完全屏蔽会丢失信息：模型无法学到长度本身很重要。DAPO 的第二种处理方式把长度本身变成一个<b>连续、可判别的奖励维度</b>（论文 Equation 13）<button class="src" data-k="K6">◆</button>。点击三段，逐段查看：</p>
+  </div>
+  <div class="wide">
+    <div id="eq13" class="eq13">
+      <p class="eq13-head">EQUATION 13 · 三段拆解 · 点击任意一段</p>
+      <p class="eq13-formula"><span class="eq-l">R<sub>length</sub>(y) =</span> 0 ⏐ ((L<sub>max</sub>−L<sub>cache</sub>)−|y|) / L<sub>cache</sub> ⏐ −1</p>
+      <div class="eq13-cases">
+        <div class="c c1 on"><p class="c-rng">|y| ≤ 12,288</p><p class="c-val">R_length = 0</p><p class="c-d">自由区：不惩罚，长度完全自由</p></div>
+        <div class="c c2"><p class="c-rng">12,288 &lt; |y| ≤ 16,384</p><p class="c-val">线性 0 → −1</p><p class="c-d">缓冲坡：每 token 多罚 1/4096</p></div>
+        <div class="c c3"><p class="c-rng">|y| &gt; 16,384</p><p class="c-val">封顶 −1 · 叠加</p><p class="c-d">悬崖仍在：加到对错奖励上</p></div>
+      </div>
+      <div class="f-explain">
+        <p class="fe-t" id="fe-title">段一 · 自由区：不惩罚</p>
+        <p class="fe-d" id="fe-desc">|y| ≤ L_max − L_cache（DAPO 配置下即 ≤ 12,288 token）：长度惩罚为 0。这一段的回答只按对错计分，长度完全自由——模型在这一区间收不到任何关于长度的信号。</p>
+      </div>
+    </div>
+  </div>
+  <div class="prose">
+    <p>这个设计最精妙的地方在于：<b>悬崖没有被消除，悬崖前修了一段缓冲坡</b>。超过 L_max 仍然是 −1 的硬惩罚，和 naive 做法一样狠；但模型在到达悬崖前四千 token 就开始收到连续的「快超预算了」的信号，而且信号强度与超预算的程度单调相关。组内归一化之后，「12,500 token 差点超」和「16,300 token 即将超」的两条回答会拿到可分辨的 advantage 差，模型能据此学会<b>提前收尾</b>，而不是到了上限才知道疼<button class="src" data-k="K6">◆</button>。拖动滑杆，试探任意长度的惩罚与叠加后的总分：</p>
+  </div>
+  <div class="wide xl"><div id="soft-chart" class="chart-frame"></div></div>
+  <div class="prose">
+    <div class="note-box">
+      <p><b>叠加是关键。</b>段三的 −1 不是替代对错奖励，而是<b>加到</b>原来的对错奖励上——答对但写超了，总分照样可能被拉低（图中游标：15,800 token 答对，长度罚 −0.86，总分 ≈ 0.14）。长度控制由此从一个二元事件（没超/超了）变成一个连续可学习的任务。</p>
+    </div>
+  </div>
+</section>
+
+<!-- ═══ §5 长度问题全景 ═══ -->
+<section id="sec-land" class="band" data-win="land">
+  <div class="prose">
+    <p class="sec-no">§5 · 放进「长度问题」的完整图景</p>
+    <h2>三个层级，三种修法：梯度权重、损失聚合、奖励判定</h2>
+    <p class="dek">本周前几篇文章讨论的都与长度有关，本篇是最后一个方面<button class="src" data-k="K8">◆</button>。三者处理的是三个不同层级的长度问题，并不冲突：</p>
+  </div>
+  <div class="wide xl"><div id="landscape-table" class="chart-frame"></div></div>
+  <div class="prose">
+    <p>DAPO 同时使用 token-mean 和 overlong shaping，表示它既修梯度侧，也修奖励侧；Dr.GRPO 侧重归一化。配合阅读：<a href="/reports/dr-grpo-length-and-difficulty-bias/">Dr.GRPO 长度与难度偏差交互研报</a> 拆 1/|y| 的摊薄机制，<a href="/reports/dapo-clip-higher-entropy-collapse/">DAPO Clip-Higher 交互研报</a> 拆熵坍缩与不对称裁剪。</p>
+  </div>
+</section>
+
+<!-- ═══ §6 宁缺毋滥 ═══ -->
+<section id="sec-taste" class="band" data-win="taste">
+  <div class="prose">
+    <p class="sec-no">§6 · DAPO 的设计取向</p>
+    <h2>宁缺毋滥：与其使用不可靠的信号，不如不用</h2>
+    <p class="dek">从本篇往外看，DAPO 全篇都是同一个取向——训练崩溃往往不是算法不够好，而是信号中混入了噪声<button class="src" data-k="K9">◆</button>。hover 卡片查看完整说明：</p>
+    <div class="term-mag">
+      <article class="term" tabindex="0">
+        <h3 class="t-abbr">滤零信号</h3>
+        <p class="t-full">DYNAMIC SAMPLING</p>
+        <p class="t-gist">过滤没有梯度信号的 prompt：全对/全错的题直接丢弃重采。</p>
+        <div class="t-more"><p>全对或全错的题组内 std=0，减均值后 advantage 照样是 0，什么也没学到。dynamic sampling 约束每个 prompt 都有有效梯度——代价是过采样的算力，换的是信号质量。</p></div>
+        <p class="t-hint">Hover for the full story</p>
+      </article>
+      <article class="term" tabindex="0">
+        <h3 class="t-abbr">屏蔽噪声</h3>
+        <p class="t-full">OVERLONG FILTERING · 本篇</p>
+        <p class="t-gist">屏蔽奖励不可靠的样本：被截断的回答 loss 整体屏蔽。</p>
+        <div class="t-more"><p>截断样本的 verifier 没能执行完判定，奖励不可判定。filtering 承认这种不可判定性：整条样本不参与 advantage 估计，也不产生梯度（§3）。同样是用算力换信号质量。</p></div>
+        <p class="t-hint">Hover for the full story</p>
+      </article>
+      <article class="term" tabindex="0">
+        <h3 class="t-abbr">消除歧义</h3>
+        <p class="t-full">DATASET TRANSFORMATION · §3.5</p>
+        <p class="t-gist">把答案统一转成整数，消除解析器噪声（DAPO-Math-17K）。</p>
+        <div class="t-more"><p>数据集的答案格式五花八门（分数、小数、表达式、单位），解析器判错本身就是一种奖励噪声。DAPO-Math-17K 把答案统一转成整数形式，从源头消除一类判定歧义——与 overlong 处理的是同一个原则：奖励必须可验证。</p></div>
+        <p class="t-hint">Hover for the full story</p>
+      </article>
+    </div>
+    <blockquote class="quote-card">
+      <p class="q-text">训练崩溃往往不是算法不够好，而是信号中混入了噪声。</p>
+      <p class="q-who">— <b>本报告 · 取向小结</b></p>
+      <div class="q-why"><span class="q-lab">语境</span>dynamic sampling 滤零信号、overlong filtering 屏蔽噪声样本、Dataset Transformation 答案整数化。
+        <span class="q-lab why">为何重要</span>三者的共同方向：与其使用不可靠的信号，不如不用——「用算力换信号质量」是 DAPO 全篇的取向。</div>
+    </blockquote>
+  </div>
+</section>
+
+<!-- ═══ §7 判断与未决 ═══ -->
+<section id="sec-judge" class="band" data-win="judge">
+  <div class="prose">
+    <p class="sec-no">§7 · 三个判断与未决问题</p>
+    <h2>不可判定 ≠ 答错；熵监控要和奖励判定质量一起分析</h2>
+    <p class="dek">三条判断是博客作者基于全部证据给出的结论；未决问题是证据本身留下的三个缺口。hover 查看完整论证：</p>
+    <div class="term-mag">
+      <article class="term" tabindex="0">
+        <h3 class="t-abbr">判断一</h3>
+        <p class="t-full">不可判定 ≠ 答错</p>
+        <p class="t-gist">截断样本是「不可判定」样本，判为错误属于奖励层面的误判。</p>
+        <div class="t-more"><p>RLVR 的前提是奖励可以验证——能判对错才给分。截断样本的 verifier 根本没能执行完判定，它既不是 1 也不是 0。filtering 承认不可判定性，soft punishment 引入新的可判定维度（长度本身）；naive 的 punitive reward 违反了这个原则。（K10）</p></div>
+        <p class="t-hint">Hover for the full story</p>
+      </article>
+      <article class="term" tabindex="0">
+        <h3 class="t-abbr">判断二</h3>
+        <p class="t-full">熵与判定质量绑定</p>
+        <p class="t-gist">Overlong 处理后熵更稳定这件事，比表面看上去更重要。</p>
+        <div class="t-more"><p>Figure 5(b) 显示 shaping 后 actor 熵的曲线更平稳：长度上限附近的混乱（突然被惩罚的优质长推理、被迫乱收尾的回答）不只使 reward 失真，还增加探索噪声。结合 Clip-Higher（熵坍缩）：熵既会被优化器错误压制而坍缩，也会被奖励噪声干扰而剧烈波动——熵监控必须和奖励判定质量一起分析。（K11）</p></div>
+        <p class="t-hint">Hover for the full story</p>
+      </article>
+      <article class="term" tabindex="0">
+        <h3 class="t-abbr">判断三</h3>
+        <p class="t-full">两个待监控超参数</p>
+        <p class="t-gist">cache 宽度和屏蔽比例需要监控，目前没有公开依据。</p>
+        <div class="t-more"><p>4,096/16,384 = 25% 的缓冲坡长度是怎么定的，论文没有给；训练中截断率（被屏蔽样本占比）随模型长度行为漂移——屏蔽率过高时有效 batch 缩水、难题占比下降，过低则说明长度控制已经失效或上限设得太宽。这两个数字论文里都没有监控曲线，复现时只能自己补。（K12）</p></div>
+        <p class="t-hint">Hover for the full story</p>
+      </article>
+    </div>
+    <h3 class="sub-h">未决问题</h3>
+    <ul class="laws">
+      <li><b>一 ·</b>Overlong Filtering 造成的难题权重流失，在长期训练里是否需要配合长度课程（progressive length curriculum）补偿，没有公开实验。</li>
+      <li><b>二 ·</b>cache 宽度（25%）的选取依据与消融，论文未披露。</li>
+      <li><b>三 ·</b>Soft Punishment 的 −1 封顶与 Clip-Higher 的不对称裁剪叠加时，长但正确的探索性回答是否会被双重抑制，目前没有数据。</li>
+    </ul>
+    <p class="rail-note">右栏仪表盘随章节切换：三种处理方式状态、长度标尺与本章关键数字；全部可点击下钻。</p>
+  </div>
+</section>

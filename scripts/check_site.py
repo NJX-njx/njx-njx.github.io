@@ -1,15 +1,12 @@
 #!/usr/bin/env python3
 """Validate generated HTML, resources, search, reports, translations and RSS."""
 import argparse
-import contextlib
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
-import io
 import json
 from pathlib import Path
 import re
 import subprocess
-import tempfile
 from urllib.parse import unquote, urljoin, urlsplit
 import xml.etree.ElementTree as ET
 
@@ -19,7 +16,6 @@ from check_posts import hugo_rows, parse_front_matter, parse_markdown, parse_tim
 from site_html import Document, css_urls
 
 SITE = "https://njx-njx.github.io"
-REPORT_MARK = "njx-report-theme"
 RSS_CONTENT = "{http://purl.org/rss/1.0/modules/content/}encoded"
 SEARCH_FIELDS = {"title", "section", "summary", "content", "permalink", "anchor", "date"}
 
@@ -183,21 +179,27 @@ def javascript_errors(code, label, module=False, node="node"):
     return []
 
 
-def report_errors(public, documents, site, syntax=True, source=None):
+def report_errors(public, documents, site, pages, syntax=True):
     errors = []
-    reports = sorted(public.glob("reports/*/index.html"))
+    reports = {local_target(public, p["url"]): p for p in pages
+               if p["section"] == "reports" and p["kind"] == "page"}
+    published = set(public.glob("reports/*/index.html")) | set(public.glob("en/reports/*/index.html"))
+    for unexpected in sorted(published - reports.keys()):
+        errors.append(f"{unexpected.relative_to(public)}: published report has no Hugo source page")
     for asset in ("reports/report.css", "reports/report.js"):
-        if not (public / asset).is_file():
+        if reports and not (public / asset).is_file():
             errors.append(f"missing {asset}")
-    report_urls = set()
-    for report in reports:
+    for report, page in reports.items():
         slug = report.parent.name
-        label = f"reports/{slug}"
-        url = page_url(public, report, site)
-        report_urls.add(url)
+        label = report.relative_to(public).as_posix()
+        url = page["url"]
+        if page["lang"] != "zh" or urlsplit(url).path != f"/reports/{slug}/":
+            errors.append(f"{label}: report detail must use its Chinese /reports/<slug>/ permalink")
+        if report not in documents:
+            errors.append(f"{label}: missing published report")
+            continue
         doc = documents[report]
-        if doc.comments.count(REPORT_MARK) != 2:
-            errors.append(f"{label}: expected one bounded report adaptation block")
+        nodes = doc.live_nodes
         css = [n for n in doc.nodes if n.tag == "link" and "stylesheet" in n.attrs.get("rel", "").split()
                and normalized_url(n.attrs.get("href", ""), url) == site + "/reports/report.css"]
         boot = [n for n in doc.scripts if normalized_url(n.attrs.get("src", ""), url) == site + "/reports/report.js"]
@@ -206,27 +208,32 @@ def report_errors(public, documents, site, syntax=True, source=None):
         elif (css[0].order > boot[0].order or any(k in boot[0].attrs for k in ("async", "defer"))
               or not boot[0].classic_script or not boot[0].within(lambda n: n.tag == "head")):
             errors.append(f"{label}: shared CSS must precede synchronous classic report.js in head")
-        else:
-            inline = [n for n in doc.scripts if not n.attrs.get("src")]
-            if any(n.order < boot[0].order for n in inline):
-                errors.append(f"{label}: report.js must precede executable inline scripts")
-        if doc.ids.get("njx-bar") != 1:
+        elif any(n.order < boot[0].order for n in doc.scripts):
+            errors.append(f"{label}: report.js must precede executable report scripts")
+        headers = [n for n in nodes if n.tag == "header" and n.attrs.get("id") == "njx-bar"]
+        if len(headers) != 1 or doc.ids.get("njx-bar") != 1:
             errors.append(f"{label}: expected one report site header")
+        if sum(n.tag == "main" for n in nodes) != 1:
+            errors.append(f"{label}: expected one report main element")
         if not any(n.tag == "meta" and n.attrs.get("name") == "viewport"
                    and "width=device-width" in n.attrs.get("content", "") for n in doc.nodes):
             errors.append(f"{label}: missing device-width viewport")
         og = [n.attrs.get("content", "") for n in doc.nodes if n.tag == "meta" and n.attrs.get("property") == "og:url"]
         if og != [url]:
             errors.append(f"{label}: og:url must identify this report")
-        links = {normalized_url(value, url) for _, attr, value in doc.references() if attr == "href"}
-        if site + f"/posts/{slug}/" not in links:
-            errors.append(f"{label}: missing article backlink")
+        if headers:
+            links = {normalized_url(n.attrs.get("href", ""), url) for n in nodes
+                     if n.tag == "a" and n.within(lambda parent: parent is headers[0])}
+            if site + "/reports/" not in links:
+                errors.append(f"{label}: missing report listing link in site header")
         for language in ("", "en/"):
             post = public / f"{language}posts/{slug}/index.html"
             if post not in documents:
                 errors.append(f"{label}: no companion page {post.relative_to(public)}")
                 continue
             post_url = page_url(public, post, site)
+            if headers and post_url not in links:
+                errors.append(f"{label}: missing companion article link in site header: {post.relative_to(public)}")
             post_links = {normalized_url(value, post_url) for _, attr, value in documents[post].references() if attr == "href"}
             if url not in post_links:
                 errors.append(f"{label}: companion article does not link to report: {post.relative_to(public)}")
@@ -235,6 +242,7 @@ def report_errors(public, documents, site, syntax=True, source=None):
                 if not script.attrs.get("src"):
                     errors.extend(javascript_errors(script.text, f"{label} script {number + 1}",
                                                      script.attrs.get("type", "").strip().lower() == "module"))
+    report_urls = {p["url"] for p in reports.values()}
     for language in ("", "en/"):
         listing = public / f"{language}reports/index.html"
         if listing not in documents:
@@ -246,23 +254,6 @@ def report_errors(public, documents, site, syntax=True, source=None):
             errors.append(f"{listing.relative_to(public)}: report cards do not match the report collection")
     if syntax and (public / "reports/report.js").is_file():
         errors.extend(javascript_errors((public / "reports/report.js").read_text(), "reports/report.js"))
-    if source is not None:
-        import adapt_report
-        with tempfile.TemporaryDirectory(prefix="blog-report-check-") as temporary:
-            for original in sorted((source / "static/reports").glob("*/index.html")):
-                copy = Path(temporary) / original.parent.name / "index.html"
-                copy.parent.mkdir()
-                before = original.read_bytes()
-                copy.write_bytes(before)
-                with contextlib.redirect_stdout(io.StringIO()):
-                    adapt_report.adapt(copy)
-                once = copy.read_bytes()
-                with contextlib.redirect_stdout(io.StringIO()):
-                    adapt_report.adapt(copy)
-                if before != once:
-                    errors.append(f"{original.relative_to(source)}: adaptation is stale; run scripts/adapt_report.py")
-                if once != copy.read_bytes():
-                    errors.append(f"{original.relative_to(source)}: adapter is not idempotent")
     return errors
 
 
@@ -279,8 +270,8 @@ def read_pages(source, hugo, clock):
         text = file.read_text(encoding="utf-8")
         front, body = parse_front_matter(text)
         pages.append({"url": normalized_url(row["permalink"], row["permalink"]),
-                      "lang": "en" if file.name.endswith(".en.md") else "zh",
-                      "key": row["path"].replace(".en.md", ".md"),
+                      "lang": "en" if file.stem.endswith(".en") else "zh",
+                      "key": re.sub(r"\.en(\.(?:md|html))$", r"\1", row["path"]),
                       "section": row["section"], "kind": row["kind"],
                       "front": front, "body": body})
     return pages
@@ -367,7 +358,9 @@ def article_reader_errors(public, documents, pages):
 def page_contract_errors(public, documents, site, pages, config):
     errors = []
     pairs = {(p["key"], p["lang"]): p for p in pages}
-    languages = {p["url"]: p["lang"] for p in pages}
+    # Both article languages link to the same Chinese report detail.
+    languages = {p["url"]: p["lang"] for p in pages
+                 if not (p["section"] == "reports" and p["kind"] == "page")}
     for page in pages:
         target = local_target(public, page["url"])
         if target not in documents:
@@ -389,6 +382,8 @@ def page_contract_errors(public, documents, site, pages, config):
         expected = page["front"].get("canonicalurl") or page["url"]
         if canonical != [expected]:
             errors.append(f"{label}: canonical URL does not match the page")
+        if page["section"] == "reports" and page["kind"] == "page":
+            continue  # The report body is HTML and has its own checks.
         structure = parse_markdown(page["body"])
         rendered_links = {unquote(n.attrs.get("href", "")) for n in doc.nodes
                           if n.tag == "a" and n.within(lambda p: p.has_class("post-content"))}
@@ -448,6 +443,8 @@ def rss_errors(public, documents, site, pages=(), limit=-1):
             errors.extend(f"{name}: {error}" for error in reference_errors(public, documents, site + "/", link, site))
             if parts.path in ("/search/", "/en/search/", "/archives/", "/en/archives/"):
                 errors.append(f"{name}: auxiliary Search/Archive page must not be in RSS")
+            if re.match(r"^/(?:en/)?reports/.+", parts.path):
+                errors.append(f"{name}: report details must not be in RSS")
             encoded = item.findtext(RSS_CONTENT) or ""
             if "/posts/" in parts.path:
                 try:
@@ -480,7 +477,7 @@ def rss_errors(public, documents, site, pages=(), limit=-1):
     return errors
 
 
-def check_site(public, site=SITE, pages=(), config=None, source=None, syntax=True):
+def check_site(public, site=SITE, pages=(), config=None, syntax=True):
     public = Path(public).resolve()
     site = site.rstrip("/")
     config = fold_keys(config or {})
@@ -488,7 +485,7 @@ def check_site(public, site=SITE, pages=(), config=None, source=None, syntax=Tru
     if not documents:
         return errors
     errors += search_errors(public, documents, site, pages)
-    errors += report_errors(public, documents, site, syntax, source)
+    errors += report_errors(public, documents, site, pages, syntax)
     errors += article_reader_errors(public, documents, pages)
     errors += page_contract_errors(public, documents, site, pages, config)
     limit = config.get("services", {}).get("rss", {}).get("limit", -1)
@@ -507,7 +504,7 @@ def main():
         source = Path(args.source).resolve()
         config = fold_keys(yaml.safe_load((source / "hugo.yaml").read_text(encoding="utf-8")))
         pages = read_pages(source, args.hugo, args.clock)
-        errors = check_site(args.public, config["baseurl"], pages, config, source)
+        errors = check_site(args.public, config["baseurl"], pages, config)
     except (OSError, ValueError, KeyError, yaml.YAMLError) as error:
         errors = [str(error)]
     if errors:

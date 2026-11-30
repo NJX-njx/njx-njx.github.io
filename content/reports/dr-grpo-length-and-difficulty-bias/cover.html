@@ -1,0 +1,22 @@
+<!-- ═══ 封面 · 梯度摊薄槽：同一份 advantage 墨量，倒进 100 与 1000 token 两条槽，
+     墨高 = 每 token 权重（0.01 vs 0.001）。点击画布切换 Â=+1（强化）/ Â=−1（惩罚）。
+     防重叠：测量文字块实际下缘，图只画在 textBottom 之下（与 TIS 报告同一做法）。 ═══ -->
+
+  <canvas id="cover-canvas"></canvas>
+  <div class="cover-inner">
+    <p class="cover-kicker">RL POST-TRAINING · GRPO 归一化偏差 · DR.GRPO</p>
+    <h1 class="cover-title">答错就写长一点</h1>
+    <p class="cover-sub">两个归一化项，两种偏差：1/|y| 摊薄惩罚，逐题 std 抬高极端题</p>
+    <p class="cover-lede">R1-Zero 训练里最有名的一张图，是回答长度和训练奖励同步上涨——社区把它读成「模型学会了想更久」。Sea AI Lab 的 Dr.GRPO 论文（arXiv:2503.20783）问了一个更简单的问题：奖励已经停涨的平台期，长度为什么还在爬？答案写在 GRPO 目标函数的两个归一化项里：<b>答错时，写得越长，每个 token 越不容易受到惩罚</b>；极端难度的题，std 越小、advantage 被放得越大。另一半故事藏在代码里：trl/verl 的 masked_mean 把 PPO 公式里没有的长度平均悄悄加了回来。</p>
+    <div class="cover-chips">
+      <button class="chip" data-goto="#sec-exec">关键结论</button>
+      <button class="chip" data-goto="#sec-length">偏差一 · 长度</button>
+      <button class="chip" data-goto="#sec-diff">偏差二 · 难度</button>
+      <button class="chip" data-goto="#sec-impl">偏差三 · 实现层</button>
+      <button class="chip" data-goto="#sec-fix">修正与实验</button>
+      <button class="chip" data-goto="#sec-div">勘误与分工</button>
+      <button class="chip" data-goto="#sec-judge">判断与未决</button>
+    </div>
+    <p class="cover-anchor">本报告为博客正文配套的交互版 · 正文：<a href="https://njx-njx.github.io/posts/dr-grpo-length-and-difficulty-bias/">njx-njx.github.io/posts/dr-grpo-length-and-difficulty-bias/</a> · 论文 <a href="https://arxiv.org/abs/2503.20783">arXiv:2503.20783</a><br>姊妹篇交互研报：<a href="/reports/dapo-clip-higher-entropy-collapse/">DAPO Clip-Higher</a> · <a href="/reports/gspo-sequence-level-importance-sampling/">GSPO 序列级重要性采样</a> · <a href="/reports/tis-train-inference-mismatch/">TIS 训练推理不一致</a><br>证据分级：论文一手 &gt; 本地教材 &gt; 推算/作者判断 [已标注] · 图内数字可点击下钻 · 点击画布切换 Â=+1 / −1</p>
+    <div class="scroll-hint"><span></span>SCROLL</div>
+  </div>

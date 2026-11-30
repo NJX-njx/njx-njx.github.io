@@ -52,31 +52,11 @@
         return `rgba(${value >> 16},${(value >> 8) & 255},${value & 255},${alpha})`;
     };
 
-    function fillBar() {
+    function initHeader() {
         const bar = document.getElementById('njx-bar');
-        const segments = location.pathname.split('/').filter(Boolean);
-        const slug = segments[segments.length - (segments.at(-1) === 'index.html' ? 2 : 1)];
-        bar.innerHTML = `
-            <nav class="header-nav">
-                <div class="logo">
-                    <a href="/" title="Njx'Log"><img src="/blog-icon.png" alt="" height="35">Njx'Log</a>
-                    <div class="logo-switches">
-                        <button class="theme-toggle" type="button" aria-label="切换主题" title="切换主题">
-                            <svg class="moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
-                            <svg class="sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>
-                        </button>
-                        <span class="nav-sep">|</span>
-                        <ul class="lang-menu"><li><a href="/en/posts/${slug}/" hreflang="en" title="Read the article in English">English</a></li></ul>
-                    </div>
-                </div>
-                <ul class="menu">
-                    <li><a href="/posts/${slug}/">阅读原文</a></li>
-                    <li><a href="/reports/">全部报告</a></li>
-                </ul>
-            </nav>`;
         // Charts are drawn with the colors resolved at load time, so a theme
         // change needs a fresh render.
-        bar.querySelector('button').addEventListener('click', () => {
+        bar.querySelector('.theme-toggle').addEventListener('click', () => {
             const next = dark ? 'light' : 'dark';
             const url = new URL(location.href);
             try {
@@ -105,5 +85,5 @@
         }
     }
 
-    document.addEventListener('DOMContentLoaded', fillBar);
+    document.addEventListener('DOMContentLoaded', initHeader);
 })();

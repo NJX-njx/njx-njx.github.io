@@ -7,9 +7,8 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-import adapt_report
 from check_site import (SITE, RSS_CONTENT, article_reader_errors, check_site, inspect_html, javascript_errors,
-                        page_contract_errors, report_errors, rss_errors, search_errors)
+                        page_contract_errors, rss_errors, search_errors)
 from site_html import Document
 
 
@@ -55,6 +54,9 @@ class SiteFixture(unittest.TestCase):
         self.write("reports/report.css", ":root { --paper: white; }")
         self.write("reports/report.js", "window.RC = function () { return 'white'; };")
         self.write("reports/example/index.html", self.report())
+        self.pages.append({"url": SITE + "/reports/example/", "lang": "zh",
+                           "key": "content/reports/example/index.html", "section": "reports",
+                           "kind": "page", "front": {}, "body": "<section>Report</section>"})
         self.write("favicon-32x32.png", "fixture")
         self.write("apple-touch-icon.png", "fixture")
 
@@ -87,13 +89,15 @@ class SiteFixture(unittest.TestCase):
 
     @staticmethod
     def report():
-        return ('<html><head><title>Example</title><meta name="viewport" content="width=device-width">'
-                '<!-- njx-report-theme -->'
+        return ('<html lang="zh"><head><title>Example</title><meta name="viewport" content="width=device-width">'
+                f'<link rel="canonical" href="{SITE}/reports/example/">'
                 f'<meta property="og:url" content="{SITE}/reports/example/">'
                 '<link rel="stylesheet" href="/reports/report.css">'
-                '<script src="/reports/report.js"></script><!-- njx-report-theme --></head>'
-                '<body><header id="njx-bar"></header><section id="plot"></section>'
-                '<button data-goto="#plot">Plot</button><a href="/posts/example/">Article</a>'
+                '<script src="/reports/report.js"></script></head>'
+                '<body><header id="njx-bar"><a href="/posts/example/">Article</a>'
+                '<a href="/en/posts/example/" hreflang="en">English</a>'
+                '<a href="/reports/">Reports</a></header>'
+                '<main><section id="plot"></section><button data-goto="#plot">Plot</button></main>'
                 '<script type="application/json">{"color":"#ffffff"}</script>'
                 '<script type="text/javascript">const example = 1;</script></body></html>')
 
@@ -220,7 +224,7 @@ class SiteFixture(unittest.TestCase):
     def test_inline_script_cannot_run_before_theme_bootstrap(self):
         self.replace("reports/example/index.html", '<script src="/reports/report.js">',
                      '<script>const early = 1;</script><script src="/reports/report.js">')
-        self.assert_error("must precede executable inline")
+        self.assert_error("must precede executable report scripts")
 
     def test_duplicate_report_assets_and_header(self):
         self.replace("reports/example/index.html", "</head>",
@@ -229,11 +233,11 @@ class SiteFixture(unittest.TestCase):
         self.replace("reports/example/index.html", "</body>", '<header id="njx-bar"></header></body>')
         self.assert_error("expected one report site header")
 
-    def test_report_markers_are_comments_not_script_text(self):
-        self.replace("reports/example/index.html", "<!-- njx-report-theme -->", "")
-        self.replace("reports/example/index.html", "</body>",
-                     '<script>const marker = "<!-- njx-report-theme -->";</script></body>')
-        self.assert_error("bounded report adaptation block")
+    def test_report_collection_uses_native_pages(self):
+        self.write("reports/unregistered/index.html", "<html><body>Extra report</body></html>")
+        self.assert_error("published report has no Hugo source page")
+        (self.root / "reports/example/index.html").unlink()
+        self.assert_error("missing published report")
 
     def test_report_viewport_and_metadata(self):
         self.replace("reports/example/index.html", "width=device-width", "width=1200")
@@ -242,11 +246,27 @@ class SiteFixture(unittest.TestCase):
                      f'content="{SITE}/reports/other/"')
         self.assert_error("og:url")
 
+    def test_report_requires_main_and_chinese_permalink(self):
+        self.replace("reports/example/index.html", "<main>", "<div>")
+        self.replace("reports/example/index.html", "</main>", "</div>")
+        self.assert_error("expected one report main element")
+        self.pages[-1]["url"] = SITE + "/en/reports/example/"
+        self.pages[-1]["lang"] = "en"
+        self.assert_error("report detail must use its Chinese /reports/<slug>/ permalink")
+
     def test_report_collection_and_article_backlinks(self):
+        self.replace("reports/example/index.html", 'href="/reports/"', 'href="/"')
+        self.assert_error("missing report listing link in site header")
+        self.replace("reports/example/index.html", 'href="/en/posts/example/"', 'href="/en/"')
+        self.assert_error("missing companion article link in site header")
         self.replace("en/reports/index.html", 'class="entry-link"', 'class="other"')
         self.assert_error("report cards do not match")
         self.replace("en/posts/example/index.html", 'href="/reports/example/"', 'href="/reports/"')
         self.assert_error("companion article does not link")
+
+    def test_report_detail_is_not_an_rss_item(self):
+        self.write("index.xml", self.feed("zh", SITE + "/reports/example/"))
+        self.assert_error("report details must not be in RSS")
 
     @unittest.skipUnless(shutil.which("node"), "Node is required for syntax validation")
     def test_script_syntax_and_non_executable_data(self):
@@ -444,35 +464,6 @@ class ArticleReaderChecks(unittest.TestCase):
         self.pages[0]["url"] = SITE + "/journal/renamed/"
         self.assertEqual([], self.errors(extra={"index.html": '<template>' + self.html + '</template>'
                                               '<script>const example = "data-article-reader";</script>'}))
-
-
-class ReportAdapterTests(unittest.TestCase):
-    def test_classic_script_attributes_and_data_exclusion(self):
-        script = 'ctx.fillStyle = "#ffffff";'
-        for attrs in ('', ' type="text/javascript"', ' TYPE="application/javascript" data-note="a>b"'):
-            with self.subTest(attrs=attrs):
-                result = adapt_report.theme_scripts("<script" + attrs + ">" + script + "</script>", {})
-                self.assertIn('RC("--paper")', result)
-        for attrs in (' type="application/json"', ' type="module"', ' src="/external.js"'):
-            source = "<script" + attrs + ">" + script + "</script>"
-            self.assertEqual(source, adapt_report.theme_scripts(source, {}))
-
-    def test_adaptation_is_stable_and_preserves_prose_and_data(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            file = Path(temporary) / "example/index.html"
-            file.parent.mkdir()
-            file.write_text('<html><head><title>Example</title><style type="text/css">'
-                            ':root{--paper:#ffffff;--ink:#111111;}</style></head><body>'
-                            '<h1>Keep this prose</h1><script type="text/javascript">'
-                            'const dataset = [1,2,3]; ctx.fillStyle="#ffffff";</script></body></html>')
-            adapt_report.adapt(file)
-            once = file.read_text()
-            adapt_report.adapt(file)
-            self.assertEqual(once, file.read_text())
-            self.assertIn("Keep this prose", once)
-            self.assertIn("const dataset = [1,2,3];", once)
-            self.assertIn('RC("--paper")', once)
-            self.assertEqual(1, Document(once).ids["njx-bar"])
 
 
 if __name__ == "__main__":

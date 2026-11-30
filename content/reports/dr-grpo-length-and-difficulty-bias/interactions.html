@@ -1,0 +1,1352 @@
+<script>
+// 数据层：window.RPT —— 全部来自博客正文《“答错就写长一点”：GRPO 归一化项在扭曲什么》
+// 与 Dr.GRPO 论文（arXiv:2503.20783 v2）的转写；推算/示意处另行标注。
+window.RPT = {
+  // §0 关键数字仪表盘（3×2）
+  metrics: [
+    { v: "2 项", k: "GRPO 目标里的归一化项", cls: "len", k_: "K1",
+      sub: "1/|y_i|（回答内 token 平均）与逐题 std（advantage 归一化）。两个变量除数，各自制造一种偏差：长度偏差与难度偏差。Dr.GRPO 把两项都去掉。" },
+    { v: "10×", k: "答错时长短回答的每 token 惩罚差", cls: "neg", k_: "K2",
+      sub: "算例：同一道题两条回答，100 token 与 1000 token，|Â|=1。答错时每 token 惩罚 0.01 vs 0.001——写得越长，单个 token 越不容易受到惩罚。" },
+    { v: "×2.9 / ×1.9", k: "极端题 vs 中等题的 advantage 放大", cls: "dif", k_: "K3",
+      sub: "算例：8 条全对的题 std≈0.35 → 权重放大 1/0.35≈2.9；四对四错的题 std≈0.52 → 放大 1/0.52≈1.9。越极端的题除数越小、权重越大。" },
+    { v: "1 行", k: "实现层修正的改动量", cls: "len", k_: "K7",
+      sub: "PPO 公式（2）对 token 求和不平均；trl/verl 的 masked_mean 却除以 response 实际长度。Dr.GRPO 的实现修正：除数换成全局常数 MAX_TOKENS。" },
+    { v: "43.3%", k: "极简配方 7B 的 AIME 2024", cls: "", k_: "K11",
+      sub: "Qwen2.5-Math-7B + MATH level 3–5 + Qwen-Math 模板，8×A100 训练 27 小时，AIME 2024 达 43.3%——当年 7B 的 SOTA。" },
+    { v: "3 层", k: "实验证据：动力学 / 行为 / 复现", cls: "", k_: "K9",
+      sub: "Oat 框架 Qwen2.5-1.5B：GRPO 奖励平台期后长度继续涨、Dr.GRPO 稳定；错误回答长度显著缩短；Llama-3.2-3B 复现同一结论。" },
+  ],
+
+  // §1 长度偏差：算例锚点（每 token 梯度权重 = Â/|y|）
+  lengthCase: { short: 100, long: 1000, adv: 1, wShort: 0.01, wLong: 0.001 },
+
+  // §2 难度偏差：算例锚点（权重放大 = 1/std）
+  diffCase: [
+    { name: "题 1 · 8 条全对（送分题）", std: 0.35, amp: 2.9, note: "std≈0.35 → 放大 ≈2.9 倍：已经全对的题拿走更多更新预算" },
+    { name: "题 2 · 四对四错（学习区间）", std: 0.52, amp: 1.9, note: "std≈0.52 → 放大 ≈1.9 倍：恰好处于学习价值区间的题权重反而最小" },
+  ],
+
+  // §3 除数审计表
+  audit: [
+    { obj: "PPO 目标 · 论文公式（2）", divisor: "无（对 token 求和）", kind: "none", verdict: "无长度偏差——公式本身不除长度", k: "K5" },
+    { obj: "GRPO 目标 · 论文公式（3）1/|y_i|", divisor: "每条回答的长度（变量）", kind: "var", verdict: "长度偏差：答错写长更安全", k: "K2" },
+    { obj: "GRPO advantage · 逐题 std", divisor: "每道题的组内波动（变量）", kind: "var", verdict: "难度偏差：极端题权重更高", k: "K3" },
+    { obj: "trl / verl 实现 · masked_mean", divisor: "response 实际 token 数（变量）", kind: "var", verdict: "实现层偏差：公式没有，实现加了", k: "K5" },
+    { obj: "预训练习惯 · loss.mean(-1)", divisor: "定长 context（常数）", kind: "const", verdict: "常数除法不引入偏差——历史源头", k: "K6" },
+    { obj: "Dr.GRPO 实现修正", divisor: "MAX_TOKENS（全局常数）", kind: "const", verdict: "除数换回常数，一行修正", k: "K7" },
+  ],
+
+  // §4 三点理论依据
+  theory: [
+    { t: "恢复 PPO 目标", d: "去掉 1/|y| 与 std 两项后，目标函数恢复为 PPO 目标（公式 2）；advantage 就是无 baseline 的 Monte Carlo return 加无偏 baseline。", k: "K8" },
+    { t: "减均值不引入偏差", d: "baseline 对梯度的期望贡献恒等于零（E[b·∇logπ]=0）——策略梯度的标准结论，减组内均值是无偏 baseline。", k: "K8" },
+    { t: "≈ RLOO 差一个常数", d: "修正后的 advantage 与 RLOO（Leave-One-Out）只差常数因子 G/(G−1)，可纳入学习率，不影响训练动力学。", k: "K8" },
+  ],
+
+  // §5 分工矩阵：方案 ×（长度偏差 / 难度偏差 / 零信号）
+  division: [
+    { name: "DAPO · token-mean", scope: "损失粒度：batch 内全部 token 统一平均",
+      len: { s: "yes", t: "形式上消除" }, dif: { s: "no", t: "保留 z-score（含 std）" }, zero: { s: "part", t: "由 dynamic sampling 分管" },
+      note: "把「样本内先平均再对 G 条求平均」改成 1/Σ|y_i|·ΣΣ——但 advantage 保留 std，只解决了一半。", k: "K13" },
+    { name: "GSPO · 序列级比率", scope: "比率单位：整条序列一个 s_i",
+      len: { s: "yes", t: "结构上绕开" }, dif: { s: "part", t: "非本篇议题" }, zero: { s: "part", t: "非本篇议题" },
+      note: "不再在目标函数里逐项对 token 求和，不存在「每个 token 除以 |y|」这一平均操作。", k: "K14" },
+    { name: "Dr.GRPO · 去归一化项", scope: "归一化：去掉两个变量除数",
+      len: { s: "yes", t: "去掉 1/|y|" }, dif: { s: "yes", t: "去掉逐题 std" }, zero: { s: "no", t: "零信号题仍是零" },
+      note: "不改目标函数结构，advantage 只减组内均值；与 dynamic sampling 是分工不是替代。", k: "K1" },
+    { name: "DAPO · dynamic sampling", scope: "采样：std=0 的题丢弃重采",
+      len: { s: "no", t: "不归它管" }, dif: { s: "no", t: "不归它管" }, zero: { s: "yes", t: "专治零信号" },
+      note: "处理「没有梯度信号」（全对/全错时减均值后 advantage 照样是 0）；Dr.GRPO 处理的是权重「失真」。", k: "K16" },
+  ],
+
+  // §4 实验配置（全部出自论文/blog 转写）
+  setup: [
+    { k: "Qwen2.5-1.5B", v: "动力学对照 · Oat 框架", note: "GRPO 与 Dr.GRPO 前期都出现 R1-Zero 式奖励、长度齐涨；平台期后 GRPO 长度继续涨、Dr.GRPO 稳定（Fig.5 Plot 1&2）。", kk: "K9" },
+    { k: "Llama-3.2-3B", v: "可复现性 · Fig.7", note: "数学预训练后同样出现 GRPO 的奖励与长度齐涨（double-increase），Dr.GRPO 同样抑制长度持续增长。", kk: "K10" },
+    { k: "43.3%", v: "AIME 2024 · 7B 当年 SOTA", note: "Qwen2.5-Math-7B 极简配方：MATH level 3–5 + Qwen-Math 模板，8×A100 训练 27 小时达成。", kk: "K11" },
+    { k: "27 h", v: "8×A100 · 极简配方训练时长", note: "同一 7B 配方的算力口径：8 张 A100、27 小时。", kk: "K11" },
+    { k: "MATH L3–5", v: "训练数据 · 难度区间", note: "训练只用 MATH level 3–5 的题目——剔除送分题与死题的区间，恰与难度偏差的讨论呼应。", kk: "K11" },
+    { k: "Qwen-Math", v: "模板 · template", note: "论文 §3.3 的旁证：带 template 的模型 RL 前能力先被 template 破坏、再被 RL 重建——一部分「RL 增益」是恢复原有能力。", kk: "K1" },
+  ],
+
+  // 右栏仪表盘：章节窗口
+  windows: {
+    cover:  { no: "§0", title: "两个归一化项", alarm_lv: 2, alarm: "答错写长更安全",
+      stats: [["2 项", "GRPO 目标里的归一化项"], ["10×", "答错时长短回答惩罚差"], ["×2.9", "极端题 advantage 放大"]] },
+    exec:   { no: "§0", title: "关键结论", alarm_lv: 2, alarm: "一半涨幅是优化器偏好",
+      stats: [["2 项", "归一化项 = 两种偏差"], ["1 行", "实现层修正改动量"], ["43.3%", "7B AIME 2024"]] },
+    length: { no: "§1", title: "偏差一 · 长度", alarm_lv: 2, alarm: "1/|y| · 惩罚被摊薄",
+      stats: [["0.01 vs 0.001", "100 vs 1000 token 每 token 权重"], ["Â/|y|", "每 token 实际梯度权重"], ["平台期", "长度继续爬升的阶段"]] },
+    diff:   { no: "§2", title: "偏差二 · 难度", alarm_lv: 1, alarm: "逐题 std · 权重不等",
+      stats: [["≈0.35", "8 条全对题的 std"], ["×2.9", "极端题权重放大"], ["batch 级", "经典 RL 的归一化粒度"]] },
+    impl:   { no: "§3", title: "偏差三 · 实现层", alarm_lv: 1, alarm: "masked_mean 除变量",
+      stats: [["公式（2）", "PPO：求和无平均"], ["mask.sum", "trl/verl 的除数"], ["MAX_TOKENS", "Dr.GRPO 换成的常数"]] },
+    fix:    { no: "§4", title: "修正与实验", alarm_lv: 0, alarm: "Ã = R − mean（组内）",
+      stats: [["3 点", "Appendix A 理论依据"], ["G/(G−1)", "与 RLOO 的常数差"], ["27 h", "7B 配方的训练时长"]] },
+    div:    { no: "§5", title: "勘误与分工", alarm_lv: 1, alarm: "两个偏差各自独立",
+      stats: [["16.4 节", "教材勘误位置"], ["一半", "DAPO token-mean 解决量"], ["正交", "与 dynamic sampling 的关系"]] },
+    judge:  { no: "§6", title: "判断与未决", alarm_lv: 0, alarm: "先查除的是变量还是常数",
+      stats: [["3 条", "作者判断"], ["3 条", "未决问题"], ["2 种", "必须区分的偏差"]] },
+  },
+
+  // 两个归一化项（rail 状态卡）
+  norms: [
+    { id: "1/|y|", name: "回答内 token 平均", bias: "长度偏差", fix: "Dr.GRPO 已去", k: "K2" },
+    { id: "1/std", name: "逐题 advantage 归一化", bias: "难度偏差", fix: "Dr.GRPO 已去", k: "K3" },
+    { id: "masked_mean", name: "实现层长度平均", bias: "实现层偏差", fix: "除数换 MAX_TOKENS", k: "K5" },
+  ],
+};
+
+</script>
+<script>
+// 通用工具（改编自 skill templates/utils.js；palette 换为本报告「除数审计」主题）
+window.U = (() => {
+  const TAU = Math.PI * 2;
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const smooth = t => t * t * (3 - 2 * t);
+  const ease = (cur, tgt, dt, dur) => cur + (tgt - cur) * (1 - Math.exp(-dt / dur));
+
+  function makeRng(seed) {
+    let s = seed >>> 0;
+    return () => {
+      s += 0x6d2b79f5; let t = s;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  // Dr.GRPO palette — 冷紫纸面 / 深紫墨 / 紫罗兰（归一化项/答对强化）+ 语义红（答错惩罚/偏差警示）。
+  // NOTE key semantics: `red` is the LEGACY ACCENT SLOT (now violet); true negatives
+  // (penalty / bias / correction) must use PAL.neg — audited per chart.
+  const PAL = {
+    paper: RC("--paper"), hi: RC("--paper-hi"), ink: RC("--ink"), inkMd: RC("--ink-md"), inkLo: RC("--ink-lo"),
+    line: RC("--line"), lineLo: RC("--line-lo"), red: RD("#6c3fd4"), redHi: RD("#4d28a8"),
+    blue: RD("#4d28a8"), blueSoft: RD("#a78fe8"), neg: RD("#b42318"),
+    len: RD("#6c3fd4"), lenSoft: RD("#a78fe8"),       // 长度偏差（1/|y|）
+    dif: RD("#3d55c9"), difSoft: RD("#8fa0e8"),       // 难度偏差（逐题 std）
+    negSoft: RD("#d98a80"), gold: RD("#a07a10"), green: RD("#007a63"),
+    accent: RD("#6c3fd4"), navy: RC("--ink"),
+  };
+  const SERIES = [PAL.len, PAL.dif, PAL.inkMd, PAL.blueSoft];
+
+  // HiDPI canvas 尺寸绑定
+  function bindCanvas(canvas) {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const fit = () => {
+      const r = canvas.getBoundingClientRect();
+      canvas.width = Math.round(r.width * dpr);
+      canvas.height = Math.round(r.height * dpr);
+      const ctx = canvas.getContext("2d");
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      return { w: r.width, h: r.height, cx: r.width / 2, cy: r.height / 2 };
+    };
+    return { fit, ctx: canvas.getContext("2d") };
+  }
+
+  // ── 数字滚动（count-up，ease-out cubic；html:true 时按 innerHTML 写入）──
+  function countUp(el, { from = 0, to = 1, dur = 1100, html = false, fmt = v => Math.round(v).toLocaleString("en-US") } = {}) {
+    let raf = 0, t0 = null;
+    const tick = ts => {
+      if (t0 == null) t0 = ts;
+      const t = clamp((ts - t0) / dur, 0, 1);
+      const e = 1 - Math.pow(1 - t, 3);
+      if (html) el.innerHTML = fmt(lerp(from, to, e));
+      else el.textContent = fmt(lerp(from, to, e));
+      if (t < 1) raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }
+
+  const fmt = {
+    pct: v => (v > 0 ? "+" : "") + v.toFixed(v % 1 ? 1 : 0) + "%",
+    n: v => v.toLocaleString("en-US"),
+  };
+
+  // ── 下钻数据卡 ──
+  const drill = document.getElementById("drill-card");
+  let drillOpen = false;
+  function showDrill({ title, value, delta, sub, source, x, y }) {
+    drill.innerHTML = `<button class="d-close">✕</button>
+      <div class="d-title">${title}</div>
+      <div class="d-val">${value}${delta != null ? ` <span class="${delta >= 0 ? "pos" : "neg"}" style="font-size:15px">${fmt.pct(delta)}</span>` : ""}</div>
+      ${sub ? `<div class="d-sub">${sub}</div>` : ""}
+      ${source ? `<div class="d-src">Source · ${source}</div>` : ""}`;
+    drill.hidden = false; drillOpen = true;
+    const r = drill.getBoundingClientRect();
+    let left = clamp(x + 14, 8, window.innerWidth - r.width - 8);
+    let top = clamp(y - r.height - 14, 8, window.innerHeight - r.height - 8);
+    if (y - r.height - 14 < 8) top = clamp(y + 18, 8, window.innerHeight - r.height - 8);
+    drill.style.left = left + "px"; drill.style.top = top + "px";
+    drill.querySelector(".d-close").onclick = hideDrill;
+  }
+  function hideDrill() { drill.hidden = true; drillOpen = false; }
+  document.addEventListener("click", e => {
+    if (drillOpen && !drill.contains(e.target)) {
+      if (!e.target.closest("[data-drill-keep]")) hideDrill();
+    }
+  }, true);
+
+  // ── 悬浮提示 ──
+  const tip = document.createElement("div");
+  tip.className = "tip"; document.body.appendChild(tip);
+  function showTip(html, x, y) {
+    tip.innerHTML = html; tip.style.opacity = 1;
+    tip.style.left = clamp(x + 12, 4, window.innerWidth - 220) + "px";
+    tip.style.top = (y - 34) + "px";
+  }
+  function hideTip() { tip.style.opacity = 0; }
+
+  // ── 图表外框 ──
+  function frame(el, { title, sub, src }) {
+    const head = document.createElement("div");
+    if (title) head.innerHTML = `<p class="chart-title">${title}</p>${sub ? `<p class="chart-sub">${sub}</p>` : ""}`;
+    el.appendChild(head);
+    const body = document.createElement("div");
+    el.appendChild(body);
+    if (src) {
+      const s = document.createElement("p");
+      s.className = "chart-src"; s.textContent = "Source · " + src;
+      el.appendChild(s);
+    }
+    return body;
+  }
+
+  return { TAU, clamp, lerp, smooth, ease, makeRng, PAL, SERIES, bindCanvas, countUp, fmt, showDrill, hideDrill, showTip, hideTip, frame };
+})();
+
+</script>
+<script>
+// 出处登记：K 系列锚点（每个关键数字的来源 + 日期 + 分级）
+// cat: paper=论文一手 > textbook=本地教材 > derived=推算/作者判断
+window.RPT_SOURCES = [
+  { id: "K1", cat: "paper",
+    fact: "全部偏差定义、公式（2）（3）、Appendix A 理论依据与实验的出处：Sea AI Lab / NUS《Understanding R1-Zero-Like Training: A Critical Perspective》（v2）。",
+    cite: "arXiv:2503.20783 · 2025-03 · https://arxiv.org/abs/2503.20783" },
+  { id: "K2", cat: "derived",
+    fact: "长度偏差算例：同一道题 100 token 与 1000 token 两条回答、|Â|=1 方向相反时，每 token 梯度权重 0.01 vs 0.001，相差 10 倍——答对短者被器重，答错长者更安全。机制出自论文，数值为博客演算。",
+    cite: "论文 arXiv:2503.20783 机制 + 博客演算 [derived] · 2026-08-29" },
+  { id: "K3", cat: "derived",
+    fact: "难度偏差算例：8 条全对的题 std≈0.35、advantage 放大约 2.9（=1/0.35）；四对四错的题 std≈0.52、放大约 1.9（=1/0.52）。极端题除数更小、权重更大；数值照录博客演算。",
+    cite: "论文 arXiv:2503.20783 机制 + 博客演算 [derived] · 2026-08-29" },
+  { id: "K4", cat: "paper",
+    fact: "逐题归一化 vs batch 级归一化：经典 RL 的 advantage normalization 在整个 batch 上算 std（所有样本共享一个除数）；GRPO 每道题单独算 std，除数不同权重就不同。论文批评的是逐题归一化造成的权重不等，不是归一化本身。",
+    cite: "arXiv:2503.20783 · 2025-03" },
+  { id: "K5", cat: "paper",
+    fact: "实现层偏差：PPO 目标（公式 2）对 response 的 token 求和、无平均；trl、verl 等框架的 loss 里有 masked_mean（loss.sum(dim)/mask.sum(dim)），用 response 实际 token 数当除数——公式里没有的长度偏差，实现把它加上了。",
+    cite: "arXiv:2503.20783 对 trl/verl 的代码抽查 · 2025-03" },
+  { id: "K6", cat: "paper",
+    fact: "历史源头推测：预训练阶段数据打包成定长 context，loss.mean(-1) 按常数长度平均不引入偏差；这套写法延伸到 RL 后，除数从「定长 context」变成「每条回答的实际长度」——从常数变变量。",
+    cite: "arXiv:2503.20783（论文的推测）· 2025-03" },
+  { id: "K7", cat: "paper",
+    fact: "Dr.GRPO 实现修正：把 masked_mean 的除数换成全局常数（如生成长度上限 MAX_TOKENS）——只改一行。",
+    cite: "arXiv:2503.20783 · 2025-03" },
+  { id: "K8", cat: "paper",
+    fact: "三点理论依据（Appendix A）：去掉两项后目标恢复为 PPO 目标（公式 2）；减均值 baseline 对梯度的期望贡献恒等于零（无偏）；与 RLOO 只差常数因子 G/(G−1)，可纳入学习率。",
+    cite: "arXiv:2503.20783 Appendix A · 2025-03" },
+  { id: "K9", cat: "paper",
+    fact: "训练动力学对照（Oat 框架、Qwen2.5-1.5B）：GRPO 在奖励平台期后长度继续攀爬（Fig.5 Plot 1&2），Dr.GRPO 长度稳定；Dr.GRPO 在 benchmark 上错误回答的长度显著缩短（Fig.5 Plot 4）。",
+    cite: "arXiv:2503.20783 Fig.5 · 2025-03" },
+  { id: "K10", cat: "paper",
+    fact: "可复现性：Llama-3.2-3B 数学预训练后同样出现 GRPO 的长度与奖励一起上涨（double-increase），Dr.GRPO 同样抑制长度持续增长（Fig.7）。",
+    cite: "arXiv:2503.20783 Fig.7 · 2025-03" },
+  { id: "K11", cat: "paper",
+    fact: "极简配方：Qwen2.5-Math-7B 用 MATH level 3–5、Qwen-Math 模板，8×A100 训练 27 小时，AIME 2024 达 43.3%——当年 7B 的 SOTA，整套方法极其简单。",
+    cite: "arXiv:2503.20783 · 2025-03" },
+  { id: "K12", cat: "textbook",
+    fact: "教材勘误：hands-on-modern-rl 第 16.4 节把「std 趋零时优势被放大」标成长度偏差、并把长度膨胀归因于「除以 std 鼓励组内方差」——对照论文，std 造成的是难度偏差，长度偏差的直接来源是 1/|y|，两个偏差各自独立；去掉 std 解决不了长度问题。",
+    cite: "本地教材 hands-on-modern-rl 16.4 节（勘误后表述）· 2026-08" },
+  { id: "K13", cat: "textbook",
+    fact: "DAPO token-mean（§3.2）：把「样本内先平均再对 G 条求平均」改成 batch 内所有 token 统一按总 token 数平均（1/Σ|y_i|·ΣΣ），形式上消除长度偏差；但 advantage 保留 z-score（含 std），只解决了一半。",
+    cite: "本地教材 DAPO cheatsheet + DAPO arXiv:2503.14476 · 2025-03" },
+  { id: "K14", cat: "paper",
+    fact: "GSPO：序列级使用一个比率，不在目标函数里逐项对 token 求和，不存在「每个 token 除以 |y|」的平均操作——从结构上绕开长度偏差。",
+    cite: "GSPO arXiv:2507.18071 · 2025-07" },
+  { id: "K15", cat: "paper",
+    fact: "RLOO 参照：《Back to Basics: Revisiting REINFORCE Style Optimization Methods》——Leave-One-Out baseline；Dr.GRPO 的 advantage 与之只差常数因子 G/(G−1)。",
+    cite: "arXiv:2402.14740 · 2024-02 · https://arxiv.org/abs/2402.14740" },
+  { id: "K16", cat: "derived",
+    fact: "分工判断：Dr.GRPO 修「失真」（不该放大的样本得到过大权重），dynamic sampling 治「零信号」（全对/全错的题减均值后 advantage 照样是 0）。去掉 std 后零信号题仍是零信号——两者不构成替代，实际系统需要同时配置。",
+    cite: "博客作者判断 [derived] · 2026-08-29" },
+  { id: "K17", cat: "derived",
+    fact: "训练动力学曲线图（§4）为按论文 Fig.5/Fig.7 结论做的定性示意重建，非逐点实测数据；实测结论以论文原图为准。",
+    cite: "本报告示意重建 [derived] · 2026-08-29" },
+];
+
+</script>
+<script>
+// 封面 · 梯度摊薄槽：同一份 advantage 墨量（|Â|=1），倒进 100 token 窄量筒与
+// 1000 token 宽浅盘——墨高 = 每 token 权重（0.01 vs 0.001，严格 10:1；槽宽 ∝ token 数，
+// 墨量 w×h 两侧相等）。点击画布切换 Â=+1（强化·紫）/ Â=−1（惩罚·红）；
+// 量筒/浅盘/×10 连接符点击下钻。防重叠：图只画在文字块实测下缘之下；reduced-motion 出静态完成帧。
+(() => {
+  const canvas = document.getElementById("cover-canvas");
+  if (!canvas) return;
+  const REDUCE = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const coverEl = document.getElementById("cover");
+  const inner = coverEl.querySelector(".cover-inner");
+  const C = U.bindCanvas(canvas);
+  let view = C.fit();
+
+  const MONO = 'Menlo, Consolas, monospace';
+  const SERIF = RS("--serif");
+
+  let sign = 1;              // Â=+1 强化 / −1 惩罚
+  let pour = 0;              // 0..1 灌注进度
+  let hold = 0;              // 完成后的停留计时
+  let fade = 1;              // 重播前淡入
+  let hits = [];
+
+  const inkColor = () => sign > 0 ? U.PAL.len : U.PAL.neg;
+  const inkSoft = () => sign > 0 ? RA("#6c3fd4", .16) : RA("#b42318", .16);
+
+  function textBottom() {
+    const cvRect = canvas.getBoundingClientRect();
+    let b = 0;
+    inner.querySelectorAll(".cover-kicker, .cover-title, .cover-sub, .cover-lede, .cover-chips, .cover-anchor, .scroll-hint").forEach(el => {
+      const r = el.getBoundingClientRect();
+      b = Math.max(b, r.bottom - cvRect.top);
+    });
+    return b;
+  }
+
+  function layout() {
+    const tb = textBottom() + 16;
+    const minZone = 264;
+    const need = tb + minZone + 8;
+    if (coverEl.offsetHeight < need) coverEl.style.minHeight = need + "px";
+    view = C.fit();
+    const W = view.w, H = view.h;
+    const y0 = Math.max(Math.min(tb, H - minZone), H * 0.46);
+    const y1 = H - 16;
+    const floorY = y1 - 34;                       // 槽底基线
+    const unit = (W - 150) / 11;                  // 100 token = 1 单位宽
+    const x0 = 44;
+    const wA = unit, wB = unit * 10;              // 槽宽 ∝ token 数（10:1 精确）
+    const gap = 26;
+    const ax = x0, bx = x0 + wA + gap;
+    const hA = Math.min(190, (floorY - y0) - 74); // 0.01 → 高
+    const hB = hA / 10;                           // 0.001 → 恰好 1/10
+    return { W, H, y0, y1, floorY, ax, bx, wA, wB, hA, hB };
+  }
+
+  function haloText(ctx, txt, x, y, opt = {}) {
+    ctx.save();
+    ctx.font = opt.font || `10px ${MONO}`;
+    ctx.fillStyle = opt.color || U.PAL.inkMd;
+    ctx.textAlign = opt.align || "center";
+    ctx.textBaseline = opt.baseline || "alphabetic";
+    if (opt.halo !== false) {
+      ctx.lineWidth = opt.haloW || 3.5;
+      ctx.strokeStyle = U.PAL.paper; ctx.lineJoin = "round";
+      ctx.strokeText(txt, x, y);
+    }
+    ctx.fillText(txt, x, y);
+    ctx.restore();
+  }
+
+  function pill(ctx, x, y, w, h, stroke, fill, label, labelColor) {
+    ctx.save();
+    ctx.beginPath(); ctx.roundRect(x, y, w, h, h / 2);
+    ctx.fillStyle = fill; ctx.fill();
+    ctx.lineWidth = 1.2; ctx.strokeStyle = stroke; ctx.stroke();
+    ctx.restore();
+    haloText(ctx, label, x + w / 2, y + h / 2 + 3.5, { font: `700 10px ${MONO}`, color: labelColor });
+  }
+
+  // 一只槽：器壁 + 墨面（灌注进度 p，表面轻微晃动）
+  function vessel(ctx, x, w, floorY, inkH, p, t, label, readout, tok) {
+    // 器壁（左右壁 + 底）
+    ctx.strokeStyle = U.PAL.inkMd; ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(x, floorY - inkH - 26); ctx.lineTo(x, floorY); ctx.lineTo(x + w, floorY);
+    ctx.lineTo(x + w, floorY - inkH - 26);
+    ctx.stroke();
+    // 墨体
+    const ih = inkH * U.smooth(U.clamp(p, 0, 1));
+    if (ih > 0.5) {
+      ctx.fillStyle = inkSoft();
+      ctx.fillRect(x + 1, floorY - ih, w - 2, ih);
+      // 墨面线（轻微晃动）
+      ctx.strokeStyle = inkColor(); ctx.lineWidth = 2;
+      ctx.beginPath();
+      const seg = Math.max(6, Math.floor(w / 60));
+      for (let i = 0; i <= seg; i++) {
+        const xx = x + 1 + (w - 2) * (i / seg);
+        const yy = floorY - ih + (REDUCE ? 0 : Math.sin(t * 2.2 + i * 1.7 + x * 0.01) * Math.min(2.2, ih * 0.1));
+        if (i === 0) ctx.moveTo(xx, yy); else ctx.lineTo(xx, yy);
+      }
+      ctx.stroke();
+    }
+    // 读数与标签
+    if (p > 0.85) {
+      haloText(ctx, readout, x + w / 2, floorY - inkH - 34, { font: `700 13px ${MONO}`, color: inkColor() });
+    }
+    haloText(ctx, label, x + w / 2, floorY + 18, { font: `700 10.5px ${MONO}`, color: U.PAL.ink });
+    haloText(ctx, tok, x + w / 2, floorY + 32, { font: `9px ${MONO}`, color: U.PAL.inkLo });
+  }
+
+  function draw(t) {
+    const ctx = C.ctx;
+    const dpr = Math.min(devicePixelRatio || 1, 2);
+    const L = layout();
+    const { W, y0, floorY, ax, bx, wA, wB, hA, hB } = L;
+    hits = [];
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, W, L.H);
+    ctx.globalAlpha = fade;
+
+    // 图区标题行（独立子区）
+    haloText(ctx, "GRADIENT DILUTION · 同一份 advantage，摊进不同长度的回答",
+      44, y0 + 12, { font: `700 9.5px ${MONO}`, color: U.PAL.inkLo, align: "left" });
+    const bwz = 172, bx0 = W - bwz - 16, by = y0 + 1;
+    if (sign > 0) pill(ctx, bx0, by, bwz, 24, U.PAL.len, RA("#6c3fd4", .07), "Â=+1 · 答对被强化 · 点击切换", U.PAL.len);
+    else pill(ctx, bx0, by, bwz, 24, U.PAL.neg, RA("#b42318", .07), "Â=−1 · 答错被惩罚 · 点击切换", U.PAL.neg);
+    hits.push({ x: bx0, y: by, w: bwz, h: 24, act: "toggle" });
+
+    // 等墨量声明（顶部中央；与左标题/右胶囊测宽避让，无空间则不画）
+    const capEq = "墨量两侧相等 = |Â| = 1";
+    ctx.font = `9.5px ${MONO}`;
+    const capW = ctx.measureText(capEq).width;
+    ctx.font = `700 9.5px ${MONO}`;
+    const titleW = ctx.measureText("GRADIENT DILUTION · 同一份 advantage，摊进不同长度的回答").width;
+    const capMin = 44 + titleW + 12 + capW / 2, capMax = bx0 - 12 - capW / 2;
+    if (capMin < capMax) {
+      haloText(ctx, capEq, U.clamp((ax + bx + wB) / 2, capMin, capMax), y0 + 12, { font: `9.5px ${MONO}`, color: U.PAL.inkLo });
+    }
+
+    vessel(ctx, ax, wA, floorY, hA, pour, t, "回答 A · 100 TOKEN", "0.01 / token", "每 token 权重 = Â/100");
+    vessel(ctx, bx, wB, floorY, hB, pour, t, "回答 B · 1000 TOKEN", "0.001 / token", "每 token 权重 = Â/1000");
+
+    // ×10 连接符（两槽墨高之间）
+    if (pour > 0.9) {
+      const cxm = ax + wA + 13;
+      const yTop = floorY - hA, yBot = floorY - hB;
+      ctx.strokeStyle = U.PAL.inkLo; ctx.lineWidth = 1; ctx.setLineDash([3, 3]);
+      ctx.beginPath(); ctx.moveTo(ax + wA + 3, yTop); ctx.lineTo(bx - 3, yTop); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(ax + wA + 3, yBot); ctx.lineTo(bx - 3, yBot); ctx.stroke();
+      ctx.setLineDash([]);
+      haloText(ctx, "×10", cxm, (yTop + yBot) / 2 + 3, { font: `700 12px ${MONO}`, color: U.PAL.neg });
+      hits.push({ x: ax + wA, y: yTop - 8, w: bx - ax - wA, h: yBot - yTop + 16, act: "ten" });
+    }
+
+    // 灌注墨滴（动画期）
+    if (!REDUCE && pour < 1) {
+      [ax + wA / 2, bx + wB / 2].forEach((cx, i) => {
+        const target = i === 0 ? hA : hB;
+        const dy = floorY - target - 52 - (1 - U.smooth(pour)) * 60;
+        ctx.fillStyle = inkColor();
+        ctx.beginPath(); ctx.arc(cx, Math.max(y0 + 26, dy), 4.5, 0, U.TAU); ctx.fill();
+      });
+      haloText(ctx, "Â", ax + wA / 2, y0 + 30, { font: `700 11px ${SERIF}`, color: inkColor() });
+    }
+
+    // 底部签栏（随状态切换）
+    const cap = sign > 0
+      ? "Â=+1 · 答对：短回答每个 token 被器重 0.01 ≫ 0.001"
+      : "Â=−1 · 答错：长回答每个 token 只被惩罚 1/10";
+    haloText(ctx, cap, W - 16, L.H - 12, { font: `9.5px ${MONO}`, color: U.PAL.inkLo, align: "right" });
+
+    ctx.globalAlpha = 1;
+    ctx.restore();
+
+    hits.push({ x: ax - 6, y: floorY - hA - 40, w: wA + 12, h: hA + 74, act: "vesselA" });
+    hits.push({ x: bx - 6, y: floorY - hB - 40, w: wB + 12, h: hB + 74, act: "vesselB" });
+  }
+
+  let last = performance.now();
+  let active = true;
+  function loop(now) {
+    const dt = Math.min((now - last) / 1000, 0.05);
+    last = now;
+    if (pour < 1) pour = Math.min(1, pour + dt / 1.6);
+    else {
+      hold += dt;
+      if (hold > 3.4) { hold = 0; pour = 0; fade = 0.25; }
+    }
+    if (fade < 1) fade = Math.min(1, fade + dt / 0.5);
+    draw(now / 1000);
+    if (active && !REDUCE) requestAnimationFrame(loop);
+  }
+
+  canvas.addEventListener("click", e => {
+    const r = canvas.getBoundingClientRect();
+    const x = e.clientX - r.left, y = e.clientY - r.top;
+    const hit = hits.find(h => x >= h.x && x <= h.x + h.w && y >= h.y && y <= h.y + h.h);
+    const drill = (title, value, sub) => U.showDrill({ title, value, sub, source: "长度偏差算例 [derived] · 博客 2026-08-29 · 机制 arXiv:2503.20783", x: e.clientX, y: e.clientY });
+    if (hit && hit.act === "vesselA") return drill("回答 A · 100 token", "0.01 / token", "每 token 梯度权重 = Â/100 = ±0.01。答对（+1）时被强化 0.01——短回答被器重；答错（−1）时被惩罚 0.01——是回答 B 的 10 倍。（K2）");
+    if (hit && hit.act === "vesselB") return drill("回答 B · 1000 token", "0.001 / token", "每 token 梯度权重 = Â/1000 = ±0.001。答错时惩罚被摊薄到 1/10——错误回答里，越长越不受惩罚；答对时强化也被摊薄——正确回答里，越短越被器重。（K2）");
+    if (hit && hit.act === "ten") return drill("十倍差 · 1/|y| 的直接后果", "×10", "同一道题、同样 |Â|=1：100 token 与 1000 token 的回答，每 token 梯度权重相差十倍。这不是数学错误，而是目标函数写进每个更新步骤的内容；平台期长度继续爬升的机制即此。（K2）");
+    sign = -sign;
+    if (REDUCE) draw(0);
+  });
+
+  const visIO = new IntersectionObserver(es => es.forEach(e => {
+    const was = active;
+    active = e.isIntersecting;
+    if (active && !was && !REDUCE) { last = performance.now(); requestAnimationFrame(loop); }
+  }), { threshold: 0.02 });
+  visIO.observe(canvas);
+
+  window.addEventListener("resize", () => { view = C.fit(); if (REDUCE) draw(0); });
+  document.fonts && document.fonts.ready.then(() => { view = C.fit(); if (REDUCE) draw(0); });
+
+  if (REDUCE) { pour = 1; draw(0); }
+  else requestAnimationFrame(loop);
+})();
+
+</script>
+<script>
+// 右栏常驻仪表盘（P14）：随章节 data-win 切换语境
+// 组件自上而下：窗口徽章+标题 → 两个归一化项状态卡 → 平台期长度分叉示意曲线 → 三块读数。全部可点下钻。
+(() => {
+  const rail = document.getElementById("dash-rail");
+  const canvas = document.getElementById("dash-canvas");
+  if (!rail || !canvas) return;
+  const REDUCE = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const C = U.bindCanvas(canvas);
+  let view = C.fit();
+  const MONO = 'Menlo, Consolas, monospace';
+  const SERIF = RS("--serif");
+
+  const rng = U.makeRng(0xD26);
+  const STEPS = 72, PLAT = 40;
+  const lenGRPO = Array.from({ length: STEPS }, (_, i) => 0.42 * (1 - Math.exp(-i / 16)) + (i > PLAT ? (i - PLAT) * 0.008 : 0) + (rng() - 0.5) * 0.012);
+  const lenDR = Array.from({ length: STEPS }, (_, i) => 0.42 * (1 - Math.exp(-i / 16)) + (i > PLAT ? (i - PLAT) * 0.0006 : 0) + (rng() - 0.5) * 0.012);
+
+  let winId = "cover";
+  let shown = 1;
+  let pulse = false;
+  let hits = [];
+  const NORMS = (window.RPT || {}).norms || [];
+
+  function W() { return (window.RPT.windows || {})[winId] || window.RPT.windows.cover; }
+
+  function halo(ctx, txt, x, y, opt = {}) {
+    ctx.save();
+    ctx.font = opt.font || `10px ${MONO}`;
+    ctx.fillStyle = opt.color || U.PAL.inkMd;
+    ctx.textAlign = opt.align || "left";
+    ctx.textBaseline = opt.baseline || "alphabetic";
+    if (opt.halo !== false) { ctx.lineWidth = opt.haloW || 3.5; ctx.strokeStyle = U.PAL.paper; ctx.lineJoin = "round"; ctx.strokeText(txt, x, y); }
+    ctx.fillText(txt, x, y);
+    ctx.restore();
+  }
+
+  function draw(t) {
+    const ctx = C.ctx;
+    const dpr = Math.min(devicePixelRatio || 1, 2);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const { w } = view, h = view.h;
+    ctx.clearRect(0, 0, w, h);
+    hits = [];
+    const pad = 34;
+    let y = 64;
+    const d = W();
+
+    // ── 窗口徽章 + 章节标题 ──
+    ctx.fillStyle = U.PAL.paper;
+    ctx.strokeStyle = U.PAL.ink; ctx.lineWidth = 1.5;
+    ctx.strokeRect(pad, y - 15, 58, 26);
+    halo(ctx, d.no, pad + 29, y + 3, { font: `700 12px ${MONO}`, color: U.PAL.ink, align: "center" });
+    halo(ctx, "GRPO 归一化偏差 · DR.GRPO", pad + 70, y + 3, { font: `10px ${MONO}`, color: U.PAL.inkLo });
+    halo(ctx, d.title, pad, y + 38, { font: `700 21px ${SERIF}`, color: U.PAL.ink });
+    y += 62;
+    halo(ctx, "CONTEXT RAIL · 随章节切换", pad, y, { font: `8.5px ${MONO}`, color: U.PAL.inkLo });
+    y += 16;
+    ctx.strokeStyle = U.PAL.line; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(pad, y); ctx.lineTo(w - pad, y); ctx.stroke();
+    y += 24;
+
+    // ── 两个归一化项状态（与当前章节相关的项高亮脉冲） ──
+    halo(ctx, "除数审计 DIVISOR WATCH", pad, y, { font: `700 9px ${MONO}`, color: U.PAL.inkLo });
+    y += 14;
+    const normWin = { length: 0, diff: 1, impl: 2 }[winId] ?? (["exec", "cover", "fix", "div", "judge"].includes(winId) ? "all" : null);
+    NORMS.forEach((n, i) => {
+      const yy = y + i * 40;
+      const hot = normWin === "all" || normWin === i;
+      const col = i === 0 ? U.PAL.len : (i === 1 ? U.PAL.dif : U.PAL.inkMd);
+      ctx.globalAlpha = hot ? 1 : 0.42;
+      ctx.fillStyle = col; ctx.fillRect(pad, yy - 8, 3, 26);
+      halo(ctx, n.id, pad + 12, yy + 2, { font: `700 11.5px ${MONO}`, color: col });
+      halo(ctx, n.name, pad + 12, yy + 15, { font: `9px ${MONO}`, color: U.PAL.inkLo });
+      halo(ctx, "→ " + n.bias, pad + 12, yy + 27, { font: `9px ${MONO}`, color: U.PAL.inkMd });
+      ctx.globalAlpha = 1;
+      if (hot && !REDUCE && pulse) {
+        ctx.strokeStyle = col; ctx.globalAlpha = 0.35 + 0.3 * Math.sin(t * 2.4);
+        ctx.lineWidth = 1.2; ctx.strokeRect(pad - 5, yy - 11, w - pad * 2 + 10, 36);
+        ctx.globalAlpha = 1;
+      }
+      hits.push({ x: pad - 6, y: yy - 12, w: w - pad * 2 + 12, h: 38, title: `除数审计 · ${n.id}`, value: n.bias, sub: `${n.name}。除数是变量——偏差入口。修正：${n.fix}。`, k: n.k });
+    });
+    y += NORMS.length * 40 + 16;
+    ctx.strokeStyle = U.PAL.line; ctx.beginPath(); ctx.moveTo(pad, y); ctx.lineTo(w - pad, y); ctx.stroke();
+    y += 24;
+
+    // ── 平台期长度分叉（示意曲线 + 读数） ──
+    halo(ctx, "平台期长度 LENGTH AFTER PLATEAU · 示意", pad, y, { font: `700 9px ${MONO}`, color: U.PAL.inkLo });
+    y += 12;
+    const chH = 118, chW = w - pad * 2;
+    ctx.strokeStyle = U.PAL.lineLo;
+    for (let g = 0; g <= 3; g++) {
+      ctx.beginPath(); ctx.moveTo(pad, y + chH * g / 3); ctx.lineTo(pad + chW, y + chH * g / 3); ctx.stroke();
+    }
+    const xp = pad + (PLAT / (STEPS - 1)) * chW;
+    ctx.strokeStyle = U.PAL.neg; ctx.setLineDash([4, 4]); ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(xp, y); ctx.lineTo(xp, y + chH); ctx.stroke();
+    ctx.setLineDash([]);
+    const N = Math.max(2, Math.floor(STEPS * shown));
+    const X = i => pad + (i / (STEPS - 1)) * chW;
+    const Y = v => y + chH - (v / 0.9) * chH * 0.92;
+    [[lenGRPO, U.PAL.neg, "GRPO"], [lenDR, U.PAL.len, "Dr.GRPO"]].forEach(([arr, col, lab], k) => {
+      ctx.beginPath();
+      for (let i = 0; i < N; i++) { if (i === 0) ctx.moveTo(X(i), Y(arr[i])); else ctx.lineTo(X(i), Y(arr[i])); }
+      ctx.strokeStyle = col; ctx.lineWidth = 1.8; ctx.stroke();
+      if (shown >= 1) halo(ctx, lab, pad + chW - 4, Y(arr[STEPS - 1]) + (k === 0 ? -5 : 13), { font: `700 9px ${MONO}`, color: col, align: "right" });
+    });
+    if (!REDUCE && pulse) {
+      const ex0 = X(N - 1), ey0 = Y(lenGRPO[N - 1]);
+      ctx.fillStyle = U.PAL.neg;
+      ctx.beginPath(); ctx.arc(ex0, ey0, 3 + 1.4 * Math.sin(t * 3.1), 0, U.TAU); ctx.fill();
+    }
+    y += chH + 12;
+    const alarmColor = d.alarm_lv >= 2 ? U.PAL.neg : (d.alarm_lv === 1 ? U.PAL.dif : U.PAL.len);
+    halo(ctx, d.alarm, pad, y + 6, { font: `700 13px ${MONO}`, color: alarmColor });
+    y += 24;
+    hits.push({
+      x: pad, y: y - chH - 42, w: chW, h: chH + 60,
+      title: "平台期长度分叉 · 示意重建", value: d.alarm,
+      sub: "按论文 Fig.5/Fig.7 结论做的定性示意：GRPO 在奖励平台期后长度继续爬升，Dr.GRPO 稳定；曲线非逐点实测。",
+      source: "arXiv:2503.20783 · 2025-03（K9/K17）",
+    });
+    ctx.strokeStyle = U.PAL.line; ctx.beginPath(); ctx.moveTo(pad, y); ctx.lineTo(pad + chW, y); ctx.stroke();
+    y += 22;
+
+    // ── 本窗口读数三块 ──
+    halo(ctx, "本窗口读数 KEY READINGS", pad, y, { font: `700 9px ${MONO}`, color: U.PAL.inkLo });
+    y += 14;
+    d.stats.forEach(([v, k], i) => {
+      const yy = y + i * 46;
+      halo(ctx, v, pad, yy + 10, { font: `700 17px ${MONO}`, color: i === 0 ? U.PAL.len : U.PAL.ink });
+      halo(ctx, k, pad, yy + 26, { font: `9.5px ${MONO}`, color: U.PAL.inkLo });
+      hits.push({ x: pad, y: yy - 8, w: chW, h: 42, title: `读数 · ${d.title}`, value: v, sub: k, source: "锚点详见章节内 ◆ 与 K 表" });
+    });
+    y += d.stats.length * 46 + 12;
+
+    halo(ctx, "点击任意模块下钻 · DRILL EVERYWHERE", pad, Math.min(y + 8, h - 18), { font: `8.5px ${MONO}`, color: U.PAL.inkLo });
+  }
+
+  // ── 滚动引擎：章节 data-win 切换 + rail 入场 ──
+  let last = performance.now(), active = true, raf = 0;
+  function loop(now) {
+    const dt = Math.min((now - last) / 1000, 0.05);
+    last = now;
+    if (shown < 1) shown = Math.min(1, shown + dt / 0.9);
+    draw(now / 1000);
+    if (!REDUCE) raf = requestAnimationFrame(loop);
+  }
+
+  function setWin(id) {
+    if (id === winId) return;
+    winId = id;
+    shown = REDUCE ? 1 : 0.25;
+    if (REDUCE) draw(0);
+  }
+
+  const secs = document.querySelectorAll("[data-win]");
+  const winIO = new IntersectionObserver(es => es.forEach(e => {
+    if (e.isIntersecting) setWin(e.target.dataset.win);
+  }), { rootMargin: "-42% 0px -52% 0px", threshold: 0 });
+  secs.forEach(s => winIO.observe(s));
+
+  const railIO = new IntersectionObserver(es => es.forEach(e => {
+    rail.classList.toggle("on", !e.isIntersecting);
+  }), { threshold: 0.05 });
+  railIO.observe(document.getElementById("cover"));
+  setWin("exec");
+
+  canvas.addEventListener("click", e => {
+    const r = canvas.getBoundingClientRect();
+    const x = e.clientX - r.left, y = e.clientY - r.top;
+    const hit = hits.find(hh => x >= hh.x && x <= hh.x + hh.w && y >= hh.y && y <= hh.y + hh.h);
+    if (!hit) return;
+    U.showDrill({ title: hit.title || "读数", value: hit.value || "", sub: hit.sub || "", source: hit.source || (hit.k ? "详见 K 表锚点 " + hit.k : ""), x: e.clientX, y: e.clientY });
+  });
+
+  window.addEventListener("resize", () => { view = C.fit(); if (REDUCE) draw(0); });
+  document.fonts && document.fonts.ready.then(() => { view = C.fit(); if (REDUCE) draw(0); });
+
+  pulse = !REDUCE;
+  if (REDUCE) { shown = 1; draw(0); }
+  else raf = requestAnimationFrame(loop);
+})();
+
+</script>
+<script>
+// 图表模块群：每图一个 IIFE + 宿主 div；数据一律取自 window.RPT，下钻经 U.showDrill。
+// ① metric-strip ② dilution-chart ③ diff-chart ④ audit-chart ⑤ dynamics-chart ⑥ setup-chart ⑦ division-chart
+const MONO = 'Menlo, Consolas, monospace';
+const SERIF = RS("--serif");
+const REDUCE = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+function halo(ctx, txt, x, y, opt = {}) {
+  ctx.save();
+  ctx.font = opt.font || `10px ${MONO}`;
+  ctx.fillStyle = opt.color || U.PAL.inkMd;
+  ctx.textAlign = opt.align || "center";
+  ctx.textBaseline = opt.baseline || "alphabetic";
+  if (opt.halo !== false) {
+    ctx.lineWidth = opt.haloW || 3.5;
+    ctx.strokeStyle = U.PAL.paper; ctx.lineJoin = "round";
+    ctx.strokeText(txt, x, y);
+  }
+  ctx.fillText(txt, x, y);
+  ctx.restore();
+}
+
+function makeCanvas(body, hCss) {
+  const canvas = document.createElement("canvas");
+  canvas.style.width = "100%"; canvas.style.height = hCss + "px"; canvas.style.display = "block";
+  body.appendChild(canvas);
+  return canvas;
+}
+
+// 入场进度驱动（IO 触发一次）
+function enterDraw(el, drawFn) {
+  let prog = REDUCE ? 1 : 0;
+  let started = false;
+  function render() { drawFn(prog); }
+  if (REDUCE) { render(); return; }
+  function start() {
+    if (started) return;
+    started = true;
+    const t0 = performance.now();
+    (function tick(now) {
+      prog = Math.min(1, (now - t0) / 900);
+      render();
+      if (prog < 1) requestAnimationFrame(tick);
+    })(t0);
+  }
+  const io = new IntersectionObserver(es => es.forEach(e => {
+    if (!e.isIntersecting) return;
+    io.unobserve(el);
+    start();
+  }), { threshold: 0.18 });
+  io.observe(el);
+  // 兜底：1.6s 后元素已在视口但动画未触发（极端竞态）→ 直接补完整帧
+  setTimeout(() => {
+    if (started) return;
+    const r = el.getBoundingClientRect();
+    if (r.top < innerHeight && r.bottom > 0) { started = true; prog = 1; render(); }
+  }, 1600);
+  render();
+}
+
+/* ── ① §0 关键数字仪表盘 ── */
+(() => {
+  const host = document.getElementById("metric-strip");
+  if (!host) return;
+  const body = U.frame(host, {
+    title: "两个归一化项，两套账",
+    sub: "KEY NUMBERS · 点击任意数字下钻到口径与出处",
+    src: "博客正文 2026-08-29 · 锚点 K1–K17",
+  });
+  const grid = document.createElement("div");
+  grid.className = "metric-strip";
+  grid.style.display = "grid";
+  (window.RPT.metrics || []).forEach(m => {
+    const d = document.createElement("div");
+    d.className = "m"; d.setAttribute("data-drill-keep", "");
+    d.innerHTML = `<div class="v ${m.cls}">${m.v}</div><div class="k">${m.k}</div>`;
+    d.addEventListener("click", e => {
+      e.stopPropagation();
+      const s = (window.RPT_SOURCES || []).find(x => x.id === m.k_);
+      U.showDrill({ title: m.k, value: m.v, sub: m.sub, source: s ? s.cite : "", x: e.clientX, y: e.clientY });
+    });
+    grid.appendChild(d);
+  });
+  body.appendChild(grid);
+})();
+
+/* ── ② §1 梯度摊薄双曲线（滑杆交互） ── */
+(() => {
+  const host = document.getElementById("dilution-chart");
+  if (!host) return;
+  const body = U.frame(host, {
+    title: "答错写长更安全：每 token 权重沿 1/|y| 摊薄",
+    sub: "x = 回答长度 |y|（token）· y = 每 token 梯度权重 |Â|/|y|（|Â|=1）· 拖滑杆改长度，点锚点/曲线/读数下钻",
+    src: "机制 arXiv:2503.20783 · 算例数值博客演算 [derived]",
+  });
+
+  // 控制条：滑杆 + 符号切换
+  const ctl = document.createElement("div");
+  ctl.style.cssText = "display:flex;align-items:center;gap:16px;flex-wrap:wrap;margin:6px 0 4px;font-family:" + MONO + ";font-size:11px;color:" + U.PAL.inkMd;
+  ctl.innerHTML = `<span style="font-size:9.5px;letter-spacing:.12em;color:${U.PAL.inkLo}">回答长度 |y|</span>
+    <input id="dil-slider" type="range" min="50" max="1000" step="10" value="340" style="flex:1;min-width:180px;accent-color:${U.PAL.len}">
+    <span id="dil-readout" style="font-weight:700;min-width:210px"></span>
+    <button id="dil-sign" data-drill-keep style="font-family:${MONO};font-size:10px;border:1.2px solid ${U.PAL.neg};color:${U.PAL.neg};background:rgba(180,35,24,.06);border-radius:12px;padding:3px 12px;cursor:pointer">Â=−1 · 惩罚模式</button>`;
+  body.appendChild(ctl);
+
+  const canvas = makeCanvas(body, 380);
+  const C = U.bindCanvas(canvas);
+  let view = C.fit();
+  let curLen = 340, sign = -1;
+
+  const X0 = 66, X1 = () => view.w - 30, Y0 = 30, Y1 = 336;
+  const xOf = l => X0 + (l - 50) / 950 * (X1() - X0);
+  const yOf = w => Y1 - (w / 0.021) * (Y1 - Y0);
+  const hits = [];
+
+  function draw(prog) {
+    const ctx = C.ctx;
+    const dpr = Math.min(devicePixelRatio || 1, 2);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, view.w, view.h);
+    hits.length = 0;
+    const col = sign > 0 ? U.PAL.len : U.PAL.neg;
+
+    // 网格与轴
+    ctx.strokeStyle = U.PAL.lineLo; ctx.lineWidth = 1;
+    [0.005, 0.01, 0.015, 0.02].forEach(g => {
+      ctx.beginPath(); ctx.moveTo(X0, yOf(g)); ctx.lineTo(X1(), yOf(g)); ctx.stroke();
+      halo(ctx, g.toFixed(3), X0 - 8, yOf(g) + 3, { font: `9px ${MONO}`, color: U.PAL.inkLo, align: "right" });
+    });
+    [50, 100, 200, 400, 600, 800, 1000].forEach(l => {
+      ctx.strokeStyle = U.PAL.lineLo;
+      ctx.beginPath(); ctx.moveTo(xOf(l), Y0); ctx.lineTo(xOf(l), Y1); ctx.stroke();
+      halo(ctx, String(l), xOf(l), Y1 + 16, { font: `9px ${MONO}`, color: U.PAL.inkLo });
+    });
+    ctx.strokeStyle = U.PAL.inkMd; ctx.lineWidth = 1.2;
+    ctx.beginPath(); ctx.moveTo(X0, Y0); ctx.lineTo(X0, Y1); ctx.lineTo(X1(), Y1); ctx.stroke();
+    halo(ctx, "|y|（token）", X1(), Y1 + 30, { font: `9px ${MONO}`, color: U.PAL.inkLo, align: "right" });
+    halo(ctx, "|Â|/|y|", X0 - 8, Y0 - 8, { font: `9px ${MONO}`, color: U.PAL.inkLo, align: "right" });
+
+    // 双曲线（左→右生长）
+    const xmax = 50 + 950 * U.smooth(prog);
+    ctx.beginPath();
+    for (let l = 50; l <= xmax; l += 4) {
+      const x = xOf(l), y = yOf(1 / l);
+      if (l === 50) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.strokeStyle = col; ctx.lineWidth = 2.2; ctx.stroke();
+
+    // 锚点 100 / 1000
+    if (prog > 0.15) [[100, "0.01"], [1000, "0.001"]].forEach(([l, lab], i) => {
+      const x = xOf(l), y = yOf(1 / l);
+      ctx.strokeStyle = U.PAL.inkLo; ctx.setLineDash([3, 3]); ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x, Y1); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(X0, y); ctx.lineTo(x, y); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = U.PAL.paper; ctx.beginPath(); ctx.arc(x, y, 5.5, 0, U.TAU); ctx.fill();
+      ctx.lineWidth = 2; ctx.strokeStyle = col; ctx.stroke();
+      halo(ctx, `${l} token → ${lab}/token`, U.clamp(x, X0 + 66, X1() - 66), y + (i === 1 ? -14 : -12), { font: `700 9.5px ${MONO}`, color: U.PAL.ink });
+      hits.push({ x: x - 14, y: y - 14, w: 28, h: 28, act: "anchor", len: l });
+    });
+
+    // ×10 括注（放在右上空白区，避开曲线与游标）
+    if (prog > 0.5) {
+      halo(ctx, "答错时：同样的 −1，摊到 10 倍 token 上 → 每 token 惩罚 ÷10", X1() - 8, Y0 + 16, { font: `9.5px ${MONO}`, color: U.PAL.neg, align: "right" });
+    }
+
+    // 滑杆游标
+    if (prog >= 1) {
+      const x = xOf(curLen), y = yOf(1 / curLen);
+      ctx.strokeStyle = col; ctx.setLineDash([4, 4]); ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(x, Y0); ctx.lineTo(x, Y1); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = col; ctx.beginPath(); ctx.arc(x, y, 5, 0, U.TAU); ctx.fill();
+      halo(ctx, `|y|=${curLen} → ${(1 / curLen).toFixed(4)}/token`, U.clamp(x, X0 + 76, X1() - 76), y - 14, { font: `700 10px ${MONO}`, color: col });
+      hits.push({ x: x - 16, y: y - 16, w: 32, h: 32, act: "cursor" });
+    }
+  }
+
+  function updateReadout() {
+    const el = document.getElementById("dil-readout");
+    if (el) el.innerHTML = `|y|=${curLen} · 每 token ${sign > 0 ? "被强化" : "被惩罚"} ${(1 / curLen).toFixed(4)}`;
+    const b = document.getElementById("dil-sign");
+    if (b) {
+      b.textContent = sign > 0 ? "Â=+1 · 强化模式" : "Â=−1 · 惩罚模式";
+      b.style.borderColor = sign > 0 ? U.PAL.len : U.PAL.neg;
+      b.style.color = sign > 0 ? U.PAL.len : U.PAL.neg;
+      b.style.background = sign > 0 ? RA("#6c3fd4", .06) : RA("#b42318", .06);
+    }
+  }
+
+  document.getElementById("dil-slider").addEventListener("input", e => {
+    curLen = +e.target.value; updateReadout(); draw(1);
+  });
+  document.getElementById("dil-sign").addEventListener("click", e => {
+    e.stopPropagation(); sign = -sign; updateReadout(); draw(1);
+  });
+
+  canvas.addEventListener("click", e => {
+    const r = canvas.getBoundingClientRect();
+    const x = e.clientX - r.left, y = e.clientY - r.top;
+    const hit = hits.find(h => x >= h.x && x <= h.x + h.w && y >= h.y && y <= h.y + h.h);
+    const src = "长度偏差算例 [derived] · 博客 2026-08-29 · 机制 arXiv:2503.20783（K2）";
+    if (hit && hit.act === "anchor") {
+      U.showDrill({ title: `算例锚点 · ${hit.len} token`, value: (1 / hit.len).toFixed(3) + " / token", sub: `|Â|=1 时，这条回答的每个 token 拿到 ${(1 / hit.len).toFixed(3)} 的梯度权重。答对（+1）：${hit.len === 100 ? "短回答被器重（0.01 ≫ 0.001）" : "长回答强化被摊薄"}；答错（−1）：${hit.len === 100 ? "短回答被重罚" : "长回答只受 1/10 惩罚——答错写长更安全"}。`, source: src, x: e.clientX, y: e.clientY });
+    } else if (hit && hit.act === "cursor") {
+      U.showDrill({ title: `试验回答 · ${curLen} token`, value: (1 / curLen).toFixed(4) + " / token", sub: `滑杆设定的回答长度。曲线是唯一机制：w = |Â|/|y|，与内容无关——长度本身就是权重分配器。`, source: src, x: e.clientX, y: e.clientY });
+    } else {
+      U.showDrill({ title: "摊薄曲线 · w = |Â|/|y|", value: "1/|y|", sub: "GRPO 公式（3）中，一条回答内部先对所有 token 取平均：每个 token 实际拿到的梯度权重是 Â/|y|。长度翻倍，每 token 权重减半；答错时这意味着惩罚减半——平台期长度继续爬升的机制。", source: src, x: e.clientX, y: e.clientY });
+    }
+  });
+
+  window.addEventListener("resize", () => { view = C.fit(); draw(REDUCE ? 1 : 1); });
+  updateReadout();
+  enterDraw(host, draw);
+})();
+
+/* ── ③ §2 难度偏差：1/std 放大曲线 ── */
+(() => {
+  const host = document.getElementById("diff-chart");
+  if (!host) return;
+  const body = U.frame(host, {
+    title: "除数越小，权重越大：逐题 std 的放大曲线",
+    sub: "x = 组内奖励 std · y = advantage 放大倍数 1/std（对数轴）· 虚线 = 若 batch 级共享除数（示意位置）· 点锚点下钻",
+    src: "机制 arXiv:2503.20783 · 算例数值博客演算 [derived]",
+  });
+  const canvas = makeCanvas(body, 380);
+  const C = U.bindCanvas(canvas);
+  let view = C.fit();
+
+  const X0 = 66, X1 = () => view.w - 30, Y0 = 28, Y1 = 332;
+  const S0 = 0.1, S1 = 0.6;                       // std 范围
+  const xOf = s => X0 + (s - S0) / (S1 - S0) * (X1() - X0);
+  const yOf = a => Y1 - (Math.log(a) / Math.log(10)) * (Y1 - Y0); // 放大 1..10 对数
+  const hits = [];
+  const CASES = window.RPT.diffCase;
+
+  function draw(prog) {
+    const ctx = C.ctx;
+    const dpr = Math.min(devicePixelRatio || 1, 2);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, view.w, view.h);
+    hits.length = 0;
+
+    // 极端题 tint 区（std < 0.35）
+    ctx.fillStyle = RA("#3d55c9", .05);
+    ctx.fillRect(xOf(S0), Y0, xOf(0.35) - xOf(S0), Y1 - Y0);
+    halo(ctx, "极端题区 · std 小", xOf(0.225), Y0 + 14, { font: `8.5px ${MONO}`, color: U.PAL.dif });
+
+    // 网格
+    [1, 2, 3, 5, 10].forEach(g => {
+      ctx.strokeStyle = U.PAL.lineLo; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(X0, yOf(g)); ctx.lineTo(X1(), yOf(g)); ctx.stroke();
+      halo(ctx, "×" + g, X0 - 8, yOf(g) + 3, { font: `9px ${MONO}`, color: U.PAL.inkLo, align: "right" });
+    });
+    [0.1, 0.2, 0.3, 0.35, 0.4, 0.5, 0.52, 0.6].forEach(s => {
+      halo(ctx, s.toFixed(2), xOf(s), Y1 + 15, { font: `8.5px ${MONO}`, color: U.PAL.inkLo });
+    });
+    ctx.strokeStyle = U.PAL.inkMd; ctx.lineWidth = 1.2;
+    ctx.beginPath(); ctx.moveTo(X0, Y0); ctx.lineTo(X0, Y1); ctx.lineTo(X1(), Y1); ctx.stroke();
+    halo(ctx, "组内奖励 std", X1(), Y1 + 29, { font: `9px ${MONO}`, color: U.PAL.inkLo, align: "right" });
+    halo(ctx, "放大 1/std", X0 - 8, Y0 - 8, { font: `9px ${MONO}`, color: U.PAL.inkLo, align: "right" });
+
+    // 1/std 曲线
+    const smax = S0 + (S1 - S0) * U.smooth(prog);
+    ctx.beginPath();
+    for (let s = S0; s <= smax; s += 0.004) {
+      const x = xOf(s), y = yOf(1 / s);
+      if (s === S0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.strokeStyle = U.PAL.dif; ctx.lineWidth = 2.2; ctx.stroke();
+
+    // batch 级共享除数（虚线 + 空心回声锚点，示意位置 ×2.3）
+    if (prog > 0.55) {
+      const yb = yOf(2.3);
+      ctx.strokeStyle = U.PAL.inkMd; ctx.setLineDash([5, 4]); ctx.lineWidth = 1.3;
+      ctx.beginPath(); ctx.moveTo(X0, yb); ctx.lineTo(X1(), yb); ctx.stroke();
+      ctx.setLineDash([]);
+      CASES.forEach(c => {
+        ctx.beginPath(); ctx.arc(xOf(c.std), yb, 4.5, 0, U.TAU);
+        ctx.strokeStyle = U.PAL.inkMd; ctx.lineWidth = 1.3; ctx.stroke();
+      });
+      halo(ctx, "若 batch 级归一化：所有题共享一个除数 → 权重相等（示意位置）", X1() - 8, yb - 10, { font: `9px ${MONO}`, color: U.PAL.inkMd, align: "right" });
+      hits.push({ x: X0, y: yb - 12, w: X1() - X0, h: 24, act: "batch" });
+    }
+
+    // 算例锚点
+    if (prog > 0.35) CASES.forEach((c, i) => {
+      const x = xOf(c.std), y = yOf(c.amp);
+      ctx.fillStyle = U.PAL.paper; ctx.beginPath(); ctx.arc(x, y, 6, 0, U.TAU); ctx.fill();
+      ctx.lineWidth = 2.2; ctx.strokeStyle = U.PAL.dif; ctx.stroke();
+      const above = i === 0;
+      halo(ctx, c.name, U.clamp(x, X0 + 92, X1() - 92), y + (above ? -16 : 22), { font: `700 9.5px ${MONO}`, color: U.PAL.ink });
+      halo(ctx, `std≈${c.std} → ×${c.amp}`, U.clamp(x, X0 + 92, X1() - 92), y + (above ? -30 : 36), { font: `9px ${MONO}`, color: U.PAL.dif });
+      hits.push({ x: x - 16, y: y - 16, w: 32, h: 32, act: "case", i });
+    });
+  }
+
+  canvas.addEventListener("click", e => {
+    const r = canvas.getBoundingClientRect();
+    const x = e.clientX - r.left, y = e.clientY - r.top;
+    const hit = hits.find(h => x >= h.x && x <= h.x + h.w && y >= h.y && y <= h.y + h.h);
+    const src = "难度偏差算例 [derived] · 博客 2026-08-29 · 机制 arXiv:2503.20783（K3/K4）";
+    if (hit && hit.act === "case") {
+      const c = CASES[hit.i];
+      U.showDrill({ title: c.name, value: "×" + c.amp, sub: c.note + "。放大倍数 = 1/std = 1/" + c.std + " ≈ " + (1 / c.std).toFixed(2) + "。", source: src, x: e.clientX, y: e.clientY });
+    } else if (hit && hit.act === "batch") {
+      U.showDrill({ title: "batch 级归一化（经典 RL 做法）", value: "共享除数", sub: "经典 RL 的 advantage normalization 在整个 batch 上算 std：所有样本除以同一个数，题与题之间的相对权重保持为 1——不存在「极端题被放大」的通道。GRPO 逐题各算各的，除数不同权重就不同。论文批评的是逐题归一化造成的权重不等，不是归一化本身。", source: src, x: e.clientX, y: e.clientY });
+    } else {
+      U.showDrill({ title: "放大曲线 · w = 1/std", value: "1/std", sub: "逐题归一化下，每道题的 advantage 都除以本题的组内 std：std 越小（全对送分题、全错死题），放大越多。模型把最多更新预算花在已经全对的题和完全不会的题上，「部分对部分错」的学习区间题权重最小——难度偏差。", source: src, x: e.clientX, y: e.clientY });
+    }
+  });
+
+  window.addEventListener("resize", () => { view = C.fit(); draw(1); });
+  enterDraw(host, draw);
+})();
+
+/* ── ④ §3 除数审计表 ── */
+(() => {
+  const host = document.getElementById("audit-chart");
+  if (!host) return;
+  const body = U.frame(host, {
+    title: "除数审计：每一处除法，除的是变量还是常数",
+    sub: "DIVISOR AUDIT · 三项偏差的共同模式：分母不是常数 · 点击任意行下钻",
+    src: "arXiv:2503.20783 公式（2）（3）与 trl/verl 抽查 · K2/K3/K5/K6/K7",
+  });
+  const tbl = document.createElement("table");
+  tbl.className = "audit";
+  tbl.innerHTML = `<thead><tr><th>对象</th><th>除数</th><th>变量？</th><th>结论</th></tr></thead>`;
+  const tb = document.createElement("tbody");
+  const KIND = { var: ["var", "变量"], const: ["const", "常数"], none: ["none", "无除法"] };
+  (window.RPT.audit || []).forEach(a => {
+    const tr = document.createElement("tr");
+    tr.className = a.kind;
+    tr.innerHTML = `<td class="a-obj">${a.obj}</td><td class="a-div">${a.divisor}</td>
+      <td><span class="a-pill ${KIND[a.kind][0]}">${KIND[a.kind][1]}</span></td>
+      <td class="a-verdict">${a.verdict}</td>`;
+    tr.setAttribute("data-drill-keep", "");
+    tr.addEventListener("click", e => {
+      const s = (window.RPT_SOURCES || []).find(x => x.id === a.k);
+      U.showDrill({ title: "除数审计 · " + a.obj, value: KIND[a.kind][1], sub: `除数：${a.divisor}。${a.verdict}。判断三：查训练代码里的每个 mean/divide，问一句「这个除数会不会随样本变化」——成本最低的审美审计。`, source: s ? s.cite : "", x: e.clientX, y: e.clientY });
+    });
+    tb.appendChild(tr);
+  });
+  tbl.appendChild(tb);
+  body.appendChild(tbl);
+  const lg = document.createElement("p");
+  lg.className = "audit-legend";
+  lg.textContent = "红底 = 除数是变量（偏差入口）· 紫底 = 除数是常数（无偏差）· 白底 = 无除法。预训练的 loss.mean(-1) 是常数除法，习惯延伸到 RL 后除数变成变量——历史源头（K6）。";
+  body.appendChild(lg);
+})();
+
+/* ── ⑤ §4 训练动力学对照（示意重建） ── */
+(() => {
+  const host = document.getElementById("dynamics-chart");
+  if (!host) return;
+  const body = U.frame(host, {
+    title: "平台期之后：GRPO 的长度继续爬，Dr.GRPO 的稳定",
+    sub: "示意重建（非逐点实测）· 左 = 奖励 / 右 = 回答长度，x = 训练步 · 虚线 = 奖励平台期 · 点曲线与图例下钻",
+    src: "结论 arXiv:2503.20783 Fig.5/Fig.7 · 曲线为定性示意 [derived]",
+  });
+  const canvas = makeCanvas(body, 340);
+  const C = U.bindCanvas(canvas);
+  let view = C.fit();
+  const rng = U.makeRng(0xD26);
+  // 预生成两条确定性示意曲线（0..100 步）
+  const STEPS = 101, PLAT = 55;
+  const mk = f => Array.from({ length: STEPS }, (_, i) => f(i) + (rng() - 0.5) * 0.012);
+  const reward = mk(i => 0.62 * (1 - Math.exp(-i / 18)));
+  const lenGRPO = mk(i => 0.42 * (1 - Math.exp(-i / 22)) + (i > PLAT ? (i - PLAT) * 0.0075 : 0));
+  const lenDR = mk(i => 0.42 * (1 - Math.exp(-i / 22)) + (i > PLAT ? (i - PLAT) * 0.0006 : 0));
+  const hits = [];
+
+  function panel(x0, x1, title, series, ymax) {
+    const ctx = C.ctx, Y0 = 30, Y1 = 292;
+    halo(ctx, title, (x0 + x1) / 2, 16, { font: `700 10px ${MONO}`, color: U.PAL.inkMd });
+    ctx.strokeStyle = U.PAL.lineLo; ctx.lineWidth = 1;
+    for (let g = 0; g <= 3; g++) {
+      const y = Y0 + (Y1 - Y0) * g / 3;
+      ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(x1, y); ctx.stroke();
+    }
+    // 平台期虚线
+    const xp = x0 + (PLAT / (STEPS - 1)) * (x1 - x0);
+    ctx.strokeStyle = U.PAL.neg; ctx.setLineDash([4, 4]); ctx.lineWidth = 1.1;
+    ctx.beginPath(); ctx.moveTo(xp, Y0 - 4); ctx.lineTo(xp, Y1); ctx.stroke();
+    ctx.setLineDash([]);
+    halo(ctx, "奖励平台期", xp, Y1 + 16, { font: `8.5px ${MONO}`, color: U.PAL.neg });
+    hits.push({ x: xp - 8, y: Y0, w: 16, h: Y1 - Y0, act: "plateau" });
+    ctx.strokeStyle = U.PAL.inkMd; ctx.lineWidth = 1.2;
+    ctx.beginPath(); ctx.moveTo(x0, Y0); ctx.lineTo(x0, Y1); ctx.lineTo(x1, Y1); ctx.stroke();
+    halo(ctx, "训练步 →", x1, Y1 + 30, { font: `9px ${MONO}`, color: U.PAL.inkLo, align: "right" });
+    const X = i => x0 + (i / (STEPS - 1)) * (x1 - x0);
+    const Y = v => Y1 - (v / ymax) * (Y1 - Y0);
+    return { X, Y, ctx };
+  }
+
+  function draw(prog) {
+    const ctx = C.ctx;
+    const dpr = Math.min(devicePixelRatio || 1, 2);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, view.w, view.h);
+    hits.length = 0;
+    const mid = view.w / 2;
+    const N = Math.max(2, Math.floor(STEPS * U.smooth(prog)));
+
+    // 左：奖励（两条几乎重合）
+    let P = panel(56, mid - 26, "奖励 REWARD", null, 0.8);
+    [["GRPO", U.PAL.inkMd], ["Dr.GRPO", U.PAL.len]].forEach(([nm, col], k) => {
+      P.ctx.beginPath();
+      for (let i = 0; i < N; i++) { const x = P.X(i), y = P.Y(reward[i] + k * 0.004); if (i === 0) P.ctx.moveTo(x, y); else P.ctx.lineTo(x, y); }
+      P.ctx.strokeStyle = col; P.ctx.lineWidth = 1.8; P.ctx.stroke();
+    });
+    halo(ctx, "两条几乎重合：前期都是 R1-Zero 式齐涨", 62, 44, { font: `8.5px ${MONO}`, color: U.PAL.inkLo, align: "left" });
+
+    // 右：长度（平台期后分叉）
+    P = panel(mid + 30, view.w - 24, "回答长度 LENGTH", null, 0.9);
+    [[lenGRPO, U.PAL.neg, "GRPO · 平台期后继续爬", "grpo"], [lenDR, U.PAL.len, "Dr.GRPO · 稳定", "dr"]].forEach(([arr, col, lab, act], k) => {
+      P.ctx.beginPath();
+      for (let i = 0; i < N; i++) { const x = P.X(i), y = P.Y(arr[i]); if (i === 0) P.ctx.moveTo(x, y); else P.ctx.lineTo(x, y); }
+      P.ctx.strokeStyle = col; P.ctx.lineWidth = 2; P.ctx.stroke();
+      if (prog >= 1) {
+        const xe = P.X(STEPS - 1), ye = P.Y(arr[STEPS - 1]);
+        halo(ctx, lab, xe - 4, ye + (k === 0 ? -6 : 16), { font: `700 9.5px ${MONO}`, color: col, align: "right" });
+        hits.push({ x: xe - 150, y: ye - 14, w: 150, h: 30, act });
+      }
+    });
+    if (prog >= 1) halo(ctx, "示意重建 · 非实测", view.w - 24, 16, { font: `8.5px ${MONO}`, color: U.PAL.inkLo, align: "right" });
+  }
+
+  canvas.addEventListener("click", e => {
+    const r = canvas.getBoundingClientRect();
+    const x = e.clientX - r.left, y = e.clientY - r.top;
+    const hit = hits.find(h => x >= h.x && x <= h.x + h.w && y >= h.y && y <= h.y + h.h);
+    const src = "arXiv:2503.20783 Fig.5/Fig.7 · 2025-03 · 曲线为示意重建 [derived]（K9/K10/K17）";
+    if (hit && hit.act === "plateau") return U.showDrill({ title: "奖励平台期", value: "长度为何还在涨？", sub: "论文的关键提问：奖励已停止上涨后，长度为什么继续增加？答案：1/|y| 让答错写长更安全——上半部分（答对）的提升空间用尽后，下半部分仍在推动更长的回答。这不是推理涌现，是优化器偏好。", source: src, x: e.clientX, y: e.clientY });
+    if (hit && hit.act === "grpo") return U.showDrill({ title: "GRPO 长度曲线", value: "平台期后继续攀爬", sub: "Oat 框架 Qwen2.5-1.5B 对照实验（Fig.5 Plot 1&2）：GRPO 的长度在奖励平台期后继续上升。Llama-3.2-3B 复现同一 double-increase（Fig.7）。", source: src, x: e.clientX, y: e.clientY });
+    if (hit && hit.act === "dr") return U.showDrill({ title: "Dr.GRPO 长度曲线", value: "稳定", sub: "去掉 1/|y| 与 std 后，长度在平台期稳定下来；benchmark 上错误回答的长度显著缩短（Fig.5 Plot 4）——同时缓解过度思考。", source: src, x: e.clientX, y: e.clientY });
+    U.showDrill({ title: "训练动力学对照 · 示意重建", value: "Fig.5 / Fig.7", sub: "左：两条奖励曲线几乎重合，前期都是 R1-Zero 式齐涨；右：平台期（虚线）之后，GRPO 的长度继续爬升，Dr.GRPO 稳定。本图按论文结论定性重建，非逐点实测；实测以论文原图为准。", source: src, x: e.clientX, y: e.clientY });
+  });
+
+  window.addEventListener("resize", () => { view = C.fit(); draw(1); });
+  enterDraw(host, draw);
+})();
+
+/* ── ⑥ §4 极简配方配置表 ── */
+(() => {
+  const host = document.getElementById("setup-chart");
+  if (!host) return;
+  const body = U.frame(host, {
+    title: "极简配方：7B 的 AIME 2024 SOTA",
+    sub: "RECIPE · 整套方法极其简单 · 点击任意格下钻",
+    src: "arXiv:2503.20783 · K11",
+  });
+  const grid = document.createElement("div");
+  grid.className = "setup-grid";
+  [
+    ["Qwen2.5-Math-7B", "BASE MODEL", "基座模型：Qwen2.5-Math-7B——7B 量级，数学预训练。"],
+    ["MATH L3–5", "TRAIN SET", "训练集：MATH level 3–5——只用中等以上难度题。"],
+    ["Qwen-Math 模板", "TEMPLATE", "使用 Qwen-Math 模板（论文 §3.3 同时提醒：template 会先破坏再被 RL 重建模型能力——评估 RL 增益时要排除这类假象）。"],
+    ["8 × A100", "HARDWARE", "硬件：8 张 A100。"],
+    ["27 h", "TRAIN TIME", "训练时长：27 小时。"],
+    ["43.3%", "AIME 2024 · 当年 7B SOTA", "AIME 2024 达 43.3%——当年 7B 的 SOTA。去掉两个归一化项的极简配方即可复现 R1-Zero 式结果，无需额外技巧堆叠。"],
+  ].forEach(([v, k, sub]) => {
+    const d = document.createElement("div");
+    d.className = "sg"; d.setAttribute("data-drill-keep", "");
+    d.innerHTML = `<div class="sv">${v}</div><div class="sk">${k}</div>`;
+    d.addEventListener("click", e => {
+      e.stopPropagation();
+      U.showDrill({ title: "极简配方 · " + k, value: v, sub, source: "arXiv:2503.20783 · 2025-03（K11）", x: e.clientX, y: e.clientY });
+    });
+    grid.appendChild(d);
+  });
+  body.appendChild(grid);
+})();
+
+/* ── ⑦ §5 分工矩阵（P5 DOM 版） ── */
+(() => {
+  const host = document.getElementById("division-chart");
+  if (!host) return;
+  const body = U.frame(host, {
+    title: "三种修法 + 一个分工：谁治长度，谁治难度，谁管零信号",
+    sub: "DIVISION OF LABOR · ✓ 治 / ◐ 部分或另案 / — 不治 · 点击任意格下钻",
+    src: "博客正文 §分工 · K1/K13/K14/K16",
+  });
+  const tbl = document.createElement("table");
+  tbl.className = "divm";
+  tbl.innerHTML = `<thead><tr><th>方案</th><th>长度偏差（1/|y|）</th><th>难度偏差（std）</th><th>零信号（std=0 的题）</th></tr></thead>`;
+  const tb = document.createElement("tbody");
+  const MARK = { yes: "✓", no: "—", part: "◐" };
+  const CELLDRILL = {
+    "DAPO · token-mean": {
+      len: ["治长度", "把「样本内先平均再对 G 条求平均」改成 batch 内所有 token 统一按总 token 数平均（1/Σ|y_i|·ΣΣ）：每个 token 的权重不再依赖所属回答的长度，形式上消除长度偏差。"],
+      dif: ["难度偏差仍在", "DAPO 的 advantage 保留 z-score（含逐题 std）——极端题权重放大的通道原样保留。只解决了一半。"],
+      zero: ["另案处理", "DAPO 用 dynamic sampling 分管零信号：std=0 的题直接丢弃重采（公式 8 的 s.t. 约束）。"],
+    },
+    "GSPO · 序列级比率": {
+      len: ["结构绕开", "GSPO 在序列级使用一个比率，不再在目标函数里逐项对 token 求和——不存在「每个 token 除以 |y|」这一平均操作，长度偏差无从产生。"],
+      dif: ["非本篇议题", "GSPO 的主题是比率单位（token 级 → 序列级），难度偏差不属其改造范围。"],
+      zero: ["非本篇议题", "零信号问题不属 GSPO 改造范围；其配套工程可叠加 dynamic sampling。"],
+    },
+    "Dr.GRPO · 去归一化项": {
+      len: ["治长度", "去掉 1/|y|：token 梯度直接求和（恢复 PPO 公式 2 的粒度），长度不再摊薄权重。"],
+      dif: ["治难度", "去掉逐题 std：advantage 只减组内均值，极端题不再因除数小而被放大。"],
+      zero: ["仍是零", "注意：去掉 std 后，全对/全错的题减均值 advantage 照样是 0——Dr.GRPO 没有为零信号题带来任何梯度。这正是需要 dynamic sampling 的原因。"],
+    },
+    "DAPO · dynamic sampling": {
+      len: ["不归它管", "dynamic sampling 处理的是「组内零方差」，不触碰回答内部的 token 权重分配。"],
+      dif: ["不归它管", "它不修权重失真：非极端题之间的相对权重问题不在其作用域。"],
+      zero: ["专治零信号", "约束 0<正确数<G，过采样补齐：保证 batch 里每个 prompt 都有有效梯度。与 Dr.GRPO 是分工不是替代：一个治零信号，一个治失真。"],
+    },
+  };
+  (window.RPT.division || []).forEach(row => {
+    const tr = document.createElement("tr");
+    const cells = ["len", "dif", "zero"].map(key => {
+      const c = row[key];
+      return `<td class="cell ${c.s}" data-key="${key}" data-drill-keep><span class="c-mark">${MARK[c.s]}</span><span class="c-txt">${c.t}</span></td>`;
+    }).join("");
+    tr.innerHTML = `<td class="d-name" data-drill-keep>${row.name}<div class="d-scope">${row.scope}</div></td>${cells}`;
+    const s = (window.RPT_SOURCES || []).find(x => x.id === row.k);
+    tr.querySelector(".d-name").addEventListener("click", e => {
+      U.showDrill({ title: row.name, value: row.scope, sub: row.note, source: s ? s.cite : "", x: e.clientX, y: e.clientY });
+    });
+    tr.querySelectorAll(".cell").forEach(td => {
+      td.addEventListener("click", e => {
+        e.stopPropagation();
+        const info = (CELLDRILL[row.name] || {})[td.dataset.key];
+        U.showDrill({ title: row.name + " × " + { len: "长度偏差", dif: "难度偏差", zero: "零信号" }[td.dataset.key], value: info ? info[0] : row[td.dataset.key].t, sub: info ? info[1] : row.note, source: s ? s.cite : "", x: e.clientX, y: e.clientY });
+      });
+    });
+    tb.appendChild(tr);
+  });
+  tbl.appendChild(tb);
+  body.appendChild(tbl);
+  const lg = document.createElement("p");
+  lg.className = "divm-legend";
+  lg.textContent = "读法：DAPO token-mean 治长度（保留 std = 治一半）；GSPO 结构上绕开；Dr.GRPO 改归一化两项全治但不管零信号；dynamic sampling 专治零信号。两个偏差独立（§5 勘误）——去掉 std 解决不了长度问题。";
+  body.appendChild(lg);
+})();
+
+</script>
+<script>
+// 主控：滚动引擎 · ◆ 来源按钮 · K 表渲染 · 公式拆解 · 入场动画
+(() => {
+  const REDUCE = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (!REDUCE) document.body.classList.add("motion");
+
+  // ── 封面 chips 平滑滚动 ──
+  document.querySelectorAll("[data-goto]").forEach(b => {
+    b.addEventListener("click", () => {
+      const t = document.querySelector(b.dataset.goto);
+      if (t) t.scrollIntoView({ behavior: REDUCE ? "auto" : "smooth", block: "start" });
+    });
+  });
+
+  // ── 章节入场动画（IO 触发一次）──
+  const blocks = document.querySelectorAll(".band .prose, .band .wide, .band .wide.xl");
+  if (!REDUCE) {
+    const io = new IntersectionObserver(es => {
+      es.forEach(e => {
+        if (!e.isIntersecting) return;
+        io.unobserve(e.target);
+        setTimeout(() => e.target.classList.add("in"), 60);
+      });
+    }, { threshold: 0.12 });
+    blocks.forEach(b => io.observe(b));
+  }
+
+  // ── Escape 关闭下钻卡 ──
+  document.addEventListener("keydown", e => { if (e.key === "Escape") U.hideDrill(); });
+
+  // ── ◆ 来源按钮 → 下钻卡 ──
+  const SRC = {};
+  (window.RPT_SOURCES || []).forEach(s => { SRC[s.id] = s; });
+  const CAT_LABEL = { paper: "论文一手", textbook: "本地教材", derived: "推算/作者判断" };
+  document.querySelectorAll("button.src").forEach(b => {
+    b.setAttribute("data-drill-keep", "");
+    b.addEventListener("click", e => {
+      e.stopPropagation();
+      const s = SRC[b.dataset.k];
+      if (!s) return;
+      U.showDrill({
+        title: `来源锚点 · ${CAT_LABEL[s.cat] || s.cat}`,
+        value: s.id,
+        sub: s.fact,
+        source: s.cite,
+        x: e.clientX, y: e.clientY,
+      });
+    });
+  });
+
+  // ── 公式拆解区（§1 公式 3）：点击部件 → 解释栏 ──
+  const PARTS = {
+    "exp": {
+      t: "𝔼 · 对题目与采样取期望",
+      d: "外层期望：对一批题目、每题一组 G 条回答求平均。偏差不在这一层——它只规定「在哪些样本上统计」，不改变每条样本内部的权重分配。",
+    },
+    "group": {
+      t: "1/G · Σᵢ · 组内 G 条回答等权相加",
+      d: "每条回答对目标的贡献先按 1/G 平摊——回答之间在这一步是等权的（难度偏差来自 advantage 里的逐题 std，见 §2，不在这一层）。注意 DAPO 的 token-mean 改的正是这一层与下一层的求和顺序。",
+    },
+    "token": {
+      t: "1/|yᵢ| · Σt · 长度偏差的唯一入口（本部件）",
+      d: "一条回答内部，先对所有 token 的梯度项取平均：每个 token 实际拿到的梯度权重是 Â/|y|。算例（K2）：|Â|=1 时 100 token → 0.01/token，1000 token → 0.001/token。答对时短回答被器重，答错时长回答更安全——相差十倍；平台期长度继续爬升的机制即此。Dr.GRPO 把这个分母去掉，恢复 PPO 公式（2）的逐 token 求和。",
+    },
+    "clip": {
+      t: "min(w·Â, clip(w,1−ε,1+ε)·Â) · PPO 的裁剪项",
+      d: "比率 w = πθ/πθ_old 与 min-clip 是 PPO 的标准件，本篇不展开——系列前篇已有专门拆解：DAPO 的 Clip-Higher 调的就是这里的上界（/reports/dapo-clip-higher-entropy-collapse/）。偏差不在裁剪项，而在它外面的两个归一化除数。",
+    },
+  };
+  const feKick = document.getElementById("fe-kick");
+  const feT = document.getElementById("fe-title");
+  const feD = document.getElementById("fe-desc");
+  document.querySelectorAll("#formula-dissect .f-part").forEach(p => {
+    p.setAttribute("data-drill-keep", "");
+    p.addEventListener("click", e => {
+      e.stopPropagation();
+      document.querySelectorAll("#formula-dissect .f-part.on").forEach(q => q.classList.remove("on"));
+      p.classList.add("on");
+      const d = PARTS[p.dataset.part];
+      if (d && feT && feD) {
+        feT.textContent = d.t; feD.textContent = d.d;
+        if (feKick) feKick.textContent = "FORMULA ANATOMY · 部件：" + p.dataset.part;
+      }
+    });
+  });
+
+  // ── §3 代码对照卡点击下钻 ──
+  document.querySelectorAll(".cc-row").forEach(row => {
+    row.setAttribute("data-drill-keep", "");
+    row.addEventListener("click", e => {
+      const s = SRC[row.dataset.k];
+      if (!s) return;
+      const tag = row.querySelector(".cc-tag");
+      const v = row.querySelector(".cc-v");
+      U.showDrill({
+        title: "公式 vs 实现 · " + (tag ? tag.textContent : ""),
+        value: v ? v.textContent : s.id,
+        sub: s.fact,
+        source: s.cite,
+        x: e.clientX, y: e.clientY,
+      });
+    });
+  });
+
+  // ── K 锚点登记表渲染 ──
+  const list = document.getElementById("source-list");
+  if (list) {
+    const CAT_CLASS = { paper: "company", textbook: "industry", derived: "kimi" };
+    (window.RPT_SOURCES || []).forEach(s => {
+      const row = document.createElement("div");
+      row.className = "src-row";
+      row.setAttribute("data-drill-keep", "");
+      row.innerHTML = `<span class="s-fact"><span class="src-cat ${CAT_CLASS[s.cat] || "industry"}">${s.id} · ${CAT_LABEL[s.cat] || s.cat}</span>${s.fact}</span><span class="s-cite">${s.cite}</span>`;
+      row.addEventListener("click", e => {
+        U.showDrill({
+          title: `来源锚点 · ${CAT_LABEL[s.cat] || s.cat}`,
+          value: s.id, sub: s.fact, source: s.cite, x: e.clientX, y: e.clientY,
+        });
+      });
+      list.appendChild(row);
+    });
+  }
+})();
+
+</script>

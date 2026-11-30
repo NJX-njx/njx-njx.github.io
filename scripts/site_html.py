@@ -48,7 +48,6 @@ class Document(HTMLParser):
     def __init__(self, text):
         super().__init__(convert_charrefs=True)
         self.nodes = []
-        self.comments = []
         self.stack = []
         self.feed(text)
         self.close()
@@ -76,9 +75,6 @@ class Document(HTMLParser):
     def handle_data(self, data):
         if self.stack:
             self.stack[-1].content.append(data)
-
-    def handle_comment(self, text):
-        self.comments.append(text.strip())
 
     @property
     def live_nodes(self):

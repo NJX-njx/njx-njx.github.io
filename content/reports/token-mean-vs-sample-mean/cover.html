@@ -1,0 +1,22 @@
+<!-- ═══ 封面 · 交互式计票图（四态封面的等价物）：同一 batch 的两条回答，三种计票规则 ═══
+     点击画布依次切换 GRPO / DAPO / Dr.GRPO 三种聚合规则；
+     两条 token 磁带（500 vs 5000）上方落下选票：1:1 → 1:10 → 1:1（常数除数）。 -->
+
+  <canvas id="cover-canvas"></canvas>
+  <div class="cover-inner">
+    <p class="cover-kicker">RL POST-TRAINING · LOSS AGGREGATION · TOKEN-MEAN VS SAMPLE-MEAN</p>
+    <h1 class="cover-title">一票还是十票：<br><span class="cover-num">损失的聚合单位之争</span></h1>
+    <p class="cover-sub">500 token 的回答和 5000 token 的回答，谁对梯度的贡献大？</p>
+    <p class="cover-lede">GRPO 说一样大——每条回答一票；DAPO 说长的大十倍——每个 token 一票。三家处理的是同一个式子里的同一个位置：损失的聚合除数。DAPO 论文 §3.3 说长 CoT 场景必须换 token 级聚合，但换完会把长度倾斜从 response 级赶到 question 级。本报告拆解三个公式、两家的论证、一个少有人讲的 tradeoff，以及「回到 PPO」的两个侧面。</p>
+    <div class="cover-chips">
+      <button class="chip" data-goto="#sec-exec">关键结论</button>
+      <button class="chip" data-goto="#sec-formula">三个公式</button>
+      <button class="chip" data-goto="#sec-dapo">两个罚不到</button>
+      <button class="chip" data-goto="#sec-tradeoff">被赶走的倾斜</button>
+      <button class="chip" data-goto="#sec-ppo">回到 PPO</button>
+      <button class="chip" data-goto="#sec-pick">场景选型</button>
+      <button class="chip" data-goto="#sec-open">未决问题</button>
+    </div>
+    <p class="cover-anchor">本报告为博客正文的配套交互版 · 正文：<a href="/posts/token-mean-vs-sample-mean/">/posts/token-mean-vs-sample-mean/</a>（线上 <a href="https://njx-njx.github.io/posts/token-mean-vs-sample-mean/">njx-njx.github.io</a>） · 论文 <a href="https://arxiv.org/abs/2503.14476">DAPO</a> · <a href="https://arxiv.org/abs/2503.20783">Dr.GRPO</a> · <a href="https://arxiv.org/abs/2402.03300">DeepSeekMath</a><br>证据分级：论文一手 &gt; 实现观察（已回对）&gt; 换算/推断/作者判断 [已标注] · 图内数字可点击下钻 · 点击画布切换三种计票规则</p>
+    <div class="scroll-hint"><span></span>SCROLL</div>
+  </div>

@@ -1,0 +1,283 @@
+---
+title: 7 轮交互失败了，该怪谁 · 交互研报
+description: 多轮 agentic RL 的奖励归因：轨迹概率、三层信号、ORM/PRM 对照实验、三条中间路线、turn-level 反向折扣，以及
+  GSPO-token 为多轮留的那个口子。
+---
+
+<!-- ═══ §0 执行摘要 ═══ -->
+<section id="sec-exec" class="band">
+  <div class="prose">
+    <p class="sec-no">§0 · 执行摘要</p>
+    <h2>一个单轮训练里不存在的难题</h2>
+    <p class="dek">单一 trajectory reward 落在整条序列上——把它拆成每一轮的得分，是多轮 agentic RL 的第一个真实设计决策。</p>
+    <p>看一条五轮交互的轨迹：第 1 轮搜索命中了关键证据，第 2 轮改写 query 时跑偏带回了无关内容，第 3 轮纠错找回一半，第 4 轮计算出错，第 5 轮给出错误答案。环境只回了一个数：<b>失败，reward = 0</b>。</p>
+    <p>单轮 RL 里没有这个问题——整个 response 共享一个 advantage，"全对全错"天经地义。多轮下这个粗暴逻辑立刻出问题：第 1 轮明明做对了，凭什么和第 4 轮一起被罚？而且工程上还另有一层：轨迹里混着两类 token，模型自己生成的（思考、工具调用参数、最终答案）和环境返回的（搜索结果、代码输出），后者根本不该进梯度。所以"turn 级 reward 怎么进 GRPO/GSPO"实际是三个问题的合体：<em>哪些 token 算动作</em>、<em>每个 turn 分多少 advantage</em>、<em>这个 advantage 乘到谁的头上</em>。本报告按这个顺序拆。</p>
+    <h3 class="sub-h">三层信号：reward 怎么从轨迹走到权重</h3>
+    <p>教材把信号流拆成三层，这个分层是理解所有方案谱系的地图：</p>
+  </div>
+  <div class="prose">
+    <div class="term-mag">
+      <article class="term" tabindex="0">
+        <h3 class="t-abbr">R(τ)</h3>
+        <p class="t-full">TRAJECTORY REWARD</p>
+        <p class="t-gist">环境给的原始标量——"这一局成没成"。</p>
+        <div class="t-more"><p>多轮下它在轨迹末端才出现一次，稀疏且延迟：5 轮交互里前 4 轮做对了，最后答错，它就只说一句"失败"。</p></div>
+        <p class="t-hint">悬停展开</p>
+      </article>
+      <article class="term" tabindex="0">
+        <h3 class="t-abbr">A<sub>i,t</sub></h3>
+        <p class="t-full">STEP ADVANTAGE</p>
+        <p class="t-gist">把最终结果拆成每轮的得分——"第 t 轮该不该被奖励"。</p>
+        <div class="t-more"><p>信用分配（credit assignment）的主战场。ORM/PRM/折扣/IGPO 全都发生在这一层；"turn 级 reward 进 GRPO"的落点也是这里。</p></div>
+        <p class="t-hint">悬停展开</p>
+      </article>
+      <article class="term" tabindex="0">
+        <h3 class="t-abbr">∇log π</h3>
+        <p class="t-full">TOKEN GRADIENT</p>
+        <p class="t-gist">A 乘到该轮 action token 的 log-prob 上，进权重。</p>
+        <div class="t-more"><p>Δθ = A<sub>i,t</sub> · Σ<sub>k∈a(i,t)</sub> ∇ log π<sub>θ</sub>(y<sub>k</sub> | ·)。只有 action mask 标 1 的 token 参与求和。</p></div>
+        <p class="t-hint">悬停展开</p>
+      </article>
+    </div>
+  </div>
+  <div class="prose">
+    <p>所谓"turn 级 reward 进 GRPO"，落点在第 2 层：GRPO 的组内比较天然工作在 trajectory 层（同一道题的多条轨迹比优劣），要落到 turn 级，就得自定义 A<sub>i,t</sub> 再喂进去。下面的读数全部来自教材的对照实验与示例，逐项可下钻。</p>
+  </div>
+  <div class="wide">
+    <div class="metric-strip" id="exec-dash" style="grid-template-columns: repeat(3, minmax(0,1fr))">
+      <div class="m" data-drill="gap"><div class="v">19×</div><div class="k">PRM 区分度是 ORM 的倍数（Mini Agent Loop 对照实验）</div></div>
+      <div class="m" data-drill="pp"><div class="v">+30pp</div><div class="k">同等步数下 PRM 的任务成功率高出约 30 个百分点</div></div>
+      <div class="m" data-drill="orm857"><div class="v negv">−0.857</div><div class="k">ORM 连坐：失败改判 −1 时，正确的第 1 步搜索拿到的惩罚</div></div>
+      <div class="m" data-drill="orm0"><div class="v inkv">0.000</div><div class="k">ORM 零信号：失败时所有步骤的 credit（0 × γ = 0）</div></div>
+      <div class="m" data-drill="disc"><div class="v">0.531</div><div class="k">γ=0.9 反向折扣下，第 1 轮从最终 reward 1.0 分到的回报</div></div>
+      <div class="m" data-drill="igpo"><div class="v">+2.5</div><div class="k">IGPO 的 turn reward：log-prob 从 −4.0 升到 −1.5 的增量</div></div>
+    </div>
+  </div>
+  <div class="prose">
+    <p class="muted">六项关键读数 · 点击任意一格下钻口径与出处 · 金额无涉，全部为实验读数或教材示例</p>
+  </div>
+</section>
+
+<!-- ═══ §1 形式化层 ═══ -->
+<section id="sec-formal" class="band">
+  <div class="prose">
+    <p class="sec-no">§1 · 先把对象说清楚</p>
+    <h2>轨迹概率与 action mask</h2>
+    <p class="dek">连乘只在模型生成的 token 位置上进行——这一条先把"环境 token 该不该进梯度"永远钉死。</p>
+    <p>多轮轨迹的形式化（教材采用 AppWorld 论文的 POMDP 写法 <button class="src" data-k="k3">K3</button>）里，完整状态是 <span class="tok">z<sub>t</sub> = [s<sub>0</sub>, c, x<sub>1:t</sub>]</span>：s<sub>0</sub> 是隐藏的初始环境状态（数据库快照、REPL 状态），c 是任务上下文，x<sub>1:t</sub> 是到当前为止的全部 token 历史——包括模型生成的，也包括环境返回的。模型只看到文本部分，所以叫部分可观测。</p>
+    <p>轨迹概率的链式分解有一个关键细节，点公式里的每个符号看拆解：</p>
+  </div>
+  <div class="prose">
+    <div class="formula" id="traj-formula" role="group" aria-label="轨迹概率公式">
+      <span class="term" data-fx="rho">ρ<sub>θ</sub>(x | s<sub>0</sub>, c)</span>
+      <span class="op">=</span>
+      <span class="term" data-fx="ind">𝕀(s<sub>0</sub>, x)</span>
+      <span class="op">·</span>
+      <span class="term" data-fx="prod">Π</span><span class="term idx" data-fx="act"> <sub>t ∈ a(x)</sub></span>
+      <span class="term" data-fx="p">p<sub>θ</sub>(x<sub>t</sub> | c, x<sub>1:t−1</sub>)</span>
+    </div>
+    <div class="fx-note" id="traj-fx-note">
+      <span class="fx-lab" id="traj-fx-lab">公式拆解 · 点任意符号</span>
+      <div class="fx-body" id="traj-fx-body">整条轨迹在给定初始状态与任务上下文下的概率。它是后面一切 loss 与梯度推导的对象：<b>归因的前提是先认清概率连乘在哪里进行</b>。</div>
+    </div>
+  </div>
+  <div class="prose">
+    <p>翻译成 loss 就是 action mask：与轨迹等长的 0/1 向量，<b>模型 token 标 1、prompt 和工具返回标 0</b>。SearchR1 的实现把这件事做得非常直白：<span class="tok">&lt;think&gt;</span> 和 <span class="tok">&lt;search&gt;</span> 的内容参与训练，检索器返回的 <span class="tok">&lt;information&gt;</span> 段整体 mask <button class="src" data-k="k8">K8</button>。如果让环境 token 也参与梯度，等于逼模型"学习预测搜索引擎返回什么网页"，策略梯度被污染。把下面这条示意轨迹的每一段悬停或点开：</p>
+  </div>
+  <div class="wide">
+    <div class="chart-frame">
+      <p class="chart-title">一条两轮轨迹的 action mask：模型段标 1，环境段标 0</p>
+      <p class="chart-sub">段宽 ∝ token 数（示意）· 实线框 = 模型生成 · 虚线斜纹 = 环境返回 · 点击任一段下钻</p>
+      <div class="mask-wrap" id="mask-strip"></div>
+      <p class="chart-src">Source · 教材转引 SearchR1 实现（blog 2026-08-31 转述，K8）</p>
+    </div>
+  </div>
+  <div class="prose">
+    <div class="note-box">
+      <p><b>答案骨架。</b>这一点决定了今天的答案骨架：turn 级 reward 进入训练的方式，<b>不是给环境 token 加权，而是给每个 turn 的模型 token 构造各自的 advantage</b>。后面的所有方案——ORM/PRM 对照、三条中间路线、反向折扣、GSPO-token——都只是给这句话填不同的实现。</p>
+    </div>
+  </div>
+</section>
+
+<!-- ═══ §2 对照实验 ═══ -->
+<section id="sec-exp" class="band">
+  <div class="prose">
+    <p class="sec-no">§2 · 朴素方案为什么会失效</p>
+    <h2>一个对照实验：只有第 2 步错的坏计划</h2>
+    <p class="dek">ORM 要么全员沉默、要么错怪好人；PRM 逐步独立评分，把"谁错了"讲清楚——代价是每一步都要评估。</p>
+    <p>教材的 Mini Agent Loop 实验给了最有说服力的一组数字 <button class="src" data-k="k1">K1</button>。任务：查地球半径 → 算赤道周长 → 验证 → 作答。构造一条"坏"轨迹：<b>只有第 2 步错了</b>（把 π 取成 3），第 1、3 步都正确，最终答案错。两种朴素口径的分轮 credit 对比如下，切换 ORM 口径看两种失败方式：</p>
+  </div>
+  <div class="wide xl">
+    <div id="credit-chart" class="chart-frame"></div>
+  </div>
+  <div class="prose">
+    <table class="dt" style="margin-top:18px">
+      <thead>
+        <tr><th>步骤</th><th>对错</th><th class="num">ORM · 零信号</th><th class="num">ORM · 失败给 −1</th><th class="num">PRM · 逐步评分</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>1 · 查地球半径</td><td class="mark-y">✓ 正确</td><td class="num">0.000</td><td class="num negv" style="color:var(--neg)">−0.857</td><td class="num">0.656</td></tr>
+        <tr><td>2 · 算赤道周长（π 取 3）</td><td class="mark-n">✗ 错误</td><td class="num">0.000</td><td class="num" style="color:var(--neg)">−0.857</td><td class="num">0.376</td></tr>
+        <tr><td>3 · 验证</td><td class="mark-y">✓ 正确</td><td class="num">0.000</td><td class="num" style="color:var(--neg)">−0.857</td><td class="num">0.170</td></tr>
+        <tr><td>4 · 作答</td><td class="mark-n">✗ 最终错</td><td class="num">0.000</td><td class="num" style="color:var(--neg)">−0.857</td><td class="num" style="color:var(--neg)">−0.500</td></tr>
+      </tbody>
+    </table>
+    <p class="muted" style="margin-top:10px">Mini Agent Loop 坏轨迹分轮 credit · 教材实验读数，blog 转述（K1）· 点击上图柱子可下钻单步口径</p>
+    <p>ORM（只看最终结果）：失败时所有步骤的 credit 全是 0——因为 0 × γ = 0，零信号反向传播后每一步都"无信号"；如果改成"失败给 −1"，正确的第 1 步搜索会拿到 −0.857 的惩罚。<b>错怪好人，或者干脆全员沉默。</b>PRM（每步独立评分）<button class="src" data-k="k5">K5</button>：正确步骤正分、错误步骤负分，区分度是 ORM 的 19 倍，同等步数下任务成功率高约 30 个百分点。代价是每步都要评估——真实场景意味着标注成本或再训一个打分模型。</p>
+  </div>
+  <div class="prose">
+    <blockquote class="quote-card">
+      <p class="q-text">PRM 太贵，ORM 太糙。2025–2026 年的中间路线按"信号从哪来"分成三类，本质都是在两者之间找折中。</p>
+      <p class="q-who"><b>谱系的起点</b> · 归因实验的读法</p>
+      <div class="q-why"><span class="q-lab">context</span> 上面这组数字是全部中间路线的动机：不付 PRM 的评估成本，又不接受 ORM 的两种失败方式。<span class="q-lab why">why it matters</span> 下文三条路线各自回答了"step advantage 从哪来"的同一个问题。</div>
+    </blockquote>
+  </div>
+</section>
+
+<!-- ═══ §3 归因谱系 ═══ -->
+<section id="sec-routes" class="band">
+  <div class="prose">
+    <p class="sec-no">§3 · 归因谱系</p>
+    <h2>ORM 和 PRM 之间的三条路</h2>
+    <p class="dek">别人改 A<sub>i,t</sub> 从哪来；step-aligned 改优化的基本单元。两股正交的力量。</p>
+  </div>
+  <div class="wide">
+    <div class="route-grid">
+      <div class="route">
+        <span class="r-no">路线一 · STATE-ANCHORED</span>
+        <h3>同状态下比较动作</h3>
+        <p class="r-tag">GiGPO · HGPO</p>
+        <p>组内多条 rollout 若在某个状态 s 汇合，就比较<b>"同一局面下不同动作各自的后续回报"</b>，组内相对得分就是 step advantage。修正版 HGPO 指出同页面不等于同上下文（前面漏没漏约束，同一个"加入购物车"含义完全不同），用 <span class="tok">k-step</span> 历史把比较组分层，各层加权融合。</p>
+        <p class="r-cost">不需要任何额外标注 · 但依赖状态可碰撞——网页类任务天然友好，开放对话类几乎碰不上。</p>
+      </div>
+      <div class="route">
+        <span class="r-no">路线二 · PROGRESS 分摊</span>
+        <h3>把最终 reward 摊回每步</h3>
+        <p class="r-tag">SPA-RL · IGPO</p>
+        <p>SPA-RL 训一个 progress estimator，要求<b>每步贡献之和还原最终 reward</b>（<span class="tok">R̂ = Σ ĉ<sub>t</sub> ≈ R</span>），成功轨迹贡献和近 1、失败近 0。IGPO 更便宜：直接拿"模型对 ground-truth 答案的 log 概率增量"当 turn 级 reward——第 t 轮交互后更确信就记正，被带偏就记负，给出<b>现成的 turn 级标量</b>，可直接进折扣累积，不需要 Monte Carlo 估值。</p>
+        <div class="igpo-mini" id="igpo-mini"></div>
+        <p class="r-cost">IGPO 代价：依赖高质量标准答案，多答案问题会被误伤。</p>
+      </div>
+      <div class="route">
+        <span class="r-no">路线三 · STEP-ALIGNED</span>
+        <h3>换优化粒度：turn 级 advantage</h3>
+        <p class="r-tag">TURN-PPO · STEPPO</p>
+        <p>Turn-PPO 用 PPO 取代 GRPO 做多轮，理由是 trajectory 级组内 advantage <b>方差太大</b>，改用 turn 级 advantage 估计——每个 turn 有自己的 advantage，在 turn 内部 token 间共享。和前面所有方法正交：<b>别人改 A<sub>i,t</sub> 从哪来，它改优化的基本单元</b>。</p>
+        <p class="r-cost">观察窗口：turn 级 advantage 的方差应显著低于 trajectory 级组内 advantage——这是该路线的立足读数。</p>
+      </div>
+      <div class="route">
+        <span class="r-no">范式卡 · GRANULARITY MISMATCH</span>
+        <h3>token-centric 与 turn 决策的错位</h3>
+        <p class="r-tag">STEPPO 的核心论点</p>
+        <p>现有算法继承了 RLHF 的 token-centric 范式，但 agent 的决策<b>天然是 turn 粒度的</b>：一次搜索、一次改写、一次作答。token 级优化和 turn 级决策之间存在 granularity mismatch——优化单位比决策单位细了若干个量级，归因信息在这一层被摊薄。</p>
+        <p class="r-cost">这条诊断与 GSPO"优化单位应匹配奖励单位"的原则同源；它给 §5 的 GSPO-token 变体埋下了伏笔。</p>
+      </div>
+    </div>
+    <p class="chart-src" style="margin-top:14px">Source · 教材转引（SALT / GiGPO·HGPO / SPA-RL / IGPO / Turn-PPO / StepPO，arXiv 编号见 K7，未逐一核对一手）· 机制描述忠实 blog §归因谱系</p>
+  </div>
+  <div class="prose">
+    <p>无论走哪条路，多轮 RL 还多一个纯时间维度的问题：<em>越早犯的错责任越大</em>（第 1 步走错，后面每步都在错误上展开）。教材和工程实现都用反向折扣处理——这就是下一节。</p>
+  </div>
+</section>
+
+<!-- ═══ §4 反向折扣 ═══ -->
+<section id="sec-discount" class="band">
+  <div class="prose">
+    <p class="sec-no">§4 · TURN-LEVEL DISCOUNTING</p>
+    <h2>从最终结果往回推：越早，折扣越大</h2>
+    <p class="dek">7 轮交互只有最后一轮有 reward 1.0，γ = 0.9 时各轮分到的回报是 [0.531 … 1.000]。拖动 γ 看数列怎么变。</p>
+    <p>反向折扣的方向是<b>从最终结果往回推</b>：离结果越近的轮次拿到的回报越完整，越早的步骤折扣越大。教材示例：7 轮交互、γ = 0.9 时，各轮分到的回报为 <span class="tok">[0.531, 0.590, 0.656, 0.729, 0.810, 0.900, 1.000]</span> <button class="src" data-k="k6">K6</button>。教材同时注明：γ 取 0.9 来自传统 RL 惯例，<b>没有系统性消融</b>——这是 §6 的未决问题之一。</p>
+  </div>
+  <div class="wide">
+    <div id="discount-chart" class="chart-frame"></div>
+  </div>
+  <div class="prose">
+    <div class="note-box">
+      <p><b>读法。</b>这根时间轴上"第 1 轮犯的错"会被 γ<sup>6</sup> 压到 0.531，而第 7 轮自己犯的错拿到全额 1.000——责任按与结果的距离分摊。但注意方向性：它回答的是<b>结果回传</b>，不是<b>错误前传</b>；前传要靠 §2 的逐步评分或 §3 的贡献分摊。</p>
+    </div>
+  </div>
+</section>
+
+<!-- ═══ §5 GRPO / GSPO 定位 ═══ -->
+<section id="sec-gspo" class="band">
+  <div class="prose">
+    <p class="sec-no">§5 · GRPO / GSPO 家族在这张地图上的位置</p>
+    <h2>GSPO-token 留的那个口子</h2>
+    <p class="dek">数值上恒等于序列级比率——梯度结构里却出现一个"逐 token 可定制的 advantage 位"。</p>
+    <p>上周 GSPO 那篇留下的尾巴今天兑现（姊妹报告：<a href="/reports/gspo-sequence-level-importance-sampling/">比率用错了单位：GSPO 把重要性采样提到序列级</a>）。GSPO 的"优化单位应匹配奖励单位"原则在多轮场景会遇到真实张力：GSPO 的目标函数把整条 response 当一个 action，适合 outcome 级奖励；多轮 RL 想要 turn 级归因，等于要求<b>比序列更细的粒度</b>。GSPO 论文 §4.3 为此设计的 GSPO-token 变体 <button class="src" data-k="k4">K4</button>，公式很能说明问题，逐项点：</p>
+  </div>
+  <div class="prose">
+    <div class="formula" id="gspo-formula" role="group" aria-label="GSPO-token 公式">
+      <span class="term" data-fx="s">s<sub>i,t</sub>(θ)</span>
+      <span class="op">=</span>
+      <span class="term" data-fx="sg1">sg[s<sub>i</sub>(θ)]</span>
+      <span class="op">·</span>
+      <span class="term" data-fx="pi">π<sub>θ</sub>(y<sub>i,t</sub> | x, y<sub>i,&lt;t</sub>)</span>
+      <span class="op">/</span>
+      <span class="term" data-fx="sg2">sg[π<sub>θ</sub>(y<sub>i,t</sub> | x, y<sub>i,&lt;t</sub>)]</span>
+    </div>
+    <div class="fx-note">
+      <span class="fx-lab" id="gspo-fx-lab">公式拆解 · 点任意符号</span>
+      <div class="fx-body" id="gspo-fx-body">第 i 条序列第 t 个 token 的重要性比率。妙处在它的构造：<b>数值上恒等于序列级比率 s<sub>i</sub></b>，所以目标、裁剪条件、理论梯度与 GSPO 完全等价。</div>
+    </div>
+  </div>
+  <div class="prose">
+    <p>sg[·] 是 stop-gradient（只取数值、不回传梯度）。这个构造的妙处：<b>数值上 s<sub>i,t</sub> 恒等于序列级比率 s<sub>i</sub></b>，所以目标、裁剪条件、理论梯度与 GSPO 完全等价；但梯度表达式里出现了一个<b>"逐 token 可定制的 advantage 位"</b>。把同一 turn 的所有 token 设成同一个 A<sub>i,t</sub>，就精确得到 turn 级归因——<em>这是算法层为多轮留的正式口子，而不是工程 hack</em>。下面用一组 token 直观看三种 advantage 粒度：</p>
+  </div>
+  <div class="wide">
+    <div id="tokenA-chart" class="chart-frame"></div>
+  </div>
+  <div class="prose">
+    <h3 class="sub-h">GRPO 家族：对称的另一条路</h3>
+    <p>GRPO 家族走对称的另一条路：组内比较多条轨迹的机制不动，把 A<sub>i,t</sub> 的构造<b>外包出去</b>——你给它 trajectory 级比较（默认）还是 turn 级分数（ORM + 折扣 / PRM / IGPO / SALT），它照乘不误。所以<b>"turn 级 reward 进 GRPO"在实现上不是改算法，是改 advantage 构造器 + 确认 action mask 干净</b>。</p>
+  </div>
+  <div class="prose">
+    <div class="note-box">
+      <p><b>实在的空白。</b>两条路线在论文层面的组合——GSPO-token × turn 级 A<sub>i,t</sub>——目前没有公开消融，是个实在的空白（Qwen 内部是否验证过无从得知）。姊妹报告 <a href="/reports/grpo-group-size-tradeoffs/">GRPO 组大小的取舍</a> 处理的则是同一族算法在 trajectory 层的另一个旋钮。</p>
+    </div>
+  </div>
+</section>
+
+<!-- ═══ §6 判断与未决 ═══ -->
+<section id="sec-verdict" class="band">
+  <div class="prose">
+    <p class="sec-no">§6 · 我的三个判断</p>
+    <h2>三个判断，三个未决</h2>
+    <p class="dek">分档比单项技术重要；熵是归因质量的早期报警器；四类 reward 混归因无人拆开。</p>
+  </div>
+  <div class="prose">
+    <div class="judge">
+      <div class="j-tag">判断一</div>
+      <div>
+        <h3>轮数决定档位，算法决定不了</h3>
+        <p>教材的选型建议按轮数分档：<b>3–5 轮</b>纯 ORM/GRPO 就够（episode 短，稀疏性不致命）；<b>5–15 轮</b>上里程碑奖励或 SALT/GiGPO 这类无标注方法；<b>15 轮以上</b>必须 PRM 或 progress reward 加树搜索。这个分档比任何单项技术都重要——reward 密度撑不起学习时，换更强的 RL 算法收益为零。</p>
+        <p class="j-basis">依据：教材选型分档（K2）· 今天那条 5 轮轨迹，正处在第一档和第二档的边界上。</p>
+      </div>
+    </div>
+    <div class="judge">
+      <div class="j-tag">判断二</div>
+      <div>
+        <h3>归因质量和熵的关系，比想象中直接</h3>
+        <p>ORM 下失败轨迹全员受罚，模型学到的最省事的对策是<b>降低行为多样性</b>（少做动作、早点给答案）——熵坍缩在多轮下不是副产品，是错误归因的直接后果。反过来，PRM 或 IGPO 这类细粒度信号允许模型"保住对的步骤、只改错的"，探索才得以保留。</p>
+        <p class="j-basis">依据：教材对熵坍缩机制的分析（K2）· 观察 turn 数分布与工具调用多样性，比看 reward 曲线更早暴露归因问题。</p>
+      </div>
+    </div>
+    <div class="judge">
+      <div class="j-tag">判断三</div>
+      <div>
+        <h3>"能跑"和"归因对"之间，隔着四个 reward 类型</h3>
+        <p>教材把 agentic reward 分四类：<b>Outcome</b>（最终对不对）、<b>Format</b>（动作能否被解析执行）、<b>Cost</b>（轮数、API 花费）、<b>Process</b>（步骤是否推进任务）。入门时通常只实现前两类保证训练跑通，Process 正是归因层要 dense 化的对象。但很多工程把 Format 惩罚也混进 outcome 信号里一起归因——格式错误的 turn 和推理错误的 turn 在轨迹里承担同样的 blame，<b>这类混淆在公开报告里几乎无人拆开分析</b>。</p>
+        <p class="j-basis">依据：教材四类 reward 分类（K2）· 混归因缺公开对照实验（K10）。</p>
+      </div>
+    </div>
+  </div>
+  <div class="prose" style="margin-top:44px">
+    <p class="sec-no">未决问题</p>
+    <h3 style="margin-bottom:6px">三个还没人回答的问题</h3>
+    <ol class="open-q">
+      <li><b>GSPO-token × turn 级 A<sub>i,t</sub> 的组合</b>在多轮 agentic 任务上的效果，没有公开消融——Qwen 内部是否验证过无从得知。</li>
+      <li><b>turn-level discounting 的 γ</b> 在多轮 LLM 训练里没有系统性扫描（教材示例取 0.9，来源是传统 RL 惯例而非消融）。</li>
+      <li><b>四类 reward（outcome / format / cost / process）在归因层的配比与隔离</b>，缺公开的对照实验——大多数报告只报最终指标，不报归因结构。</li>
+    </ol>
+  </div>
+</section>

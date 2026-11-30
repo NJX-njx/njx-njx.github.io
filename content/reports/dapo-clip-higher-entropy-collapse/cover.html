@@ -1,0 +1,19 @@
+<!-- ═══ 封面 · 工程蓝图线稿（COVER.md 变体 C）：比率裁剪窗 × 概率分布 ═══ -->
+
+  <canvas id="cover-canvas"></canvas>
+  <div class="cover-inner">
+    <p class="cover-kicker">RL POST-TRAINING · DAPO · ENTROPY COLLAPSE</p>
+    <h1 class="cover-title">熵是怎么塌掉的：<br><span class="cover-num">Clip-Higher 在修什么</span></h1>
+    <p class="cover-sub">把裁剪上界从 0.2 抬到 0.28——一个数背后的结构性不对称</p>
+    <p class="cover-lede">用 GRPO 复现 DeepSeek-R1 时，naive 实现会在训练中熵快速坍缩：同一道题采出的一组回答越来越像，advantage 趋零，梯度信号自我灭绝。DAPO 的第一味药 Clip-Higher 只改动一个数。本报告拆解这条失效链：PPO-Clip 的比率裁剪在概率轴上天然不对称，被上界反复按住的恰恰是承载探索的低概率 token。</p>
+    <div class="cover-chips">
+      <button class="chip" data-goto="#sec-exec">关键结论</button>
+      <button class="chip" data-goto="#sec-mech">机制拆解</button>
+      <button class="chip" data-goto="#sec-loop">坍缩闭环</button>
+      <button class="chip" data-goto="#sec-clip">消融证据</button>
+      <button class="chip" data-goto="#sec-layers">分层补遗</button>
+      <button class="chip" data-goto="#sec-open">未决问题</button>
+    </div>
+    <p class="cover-anchor">本报告为博客正文的配套交互版 · 正文：<a href="/posts/dapo-clip-higher-entropy-collapse/">/posts/dapo-clip-higher-entropy-collapse/</a>（线上 <a href="https://njx-njx.github.io/posts/dapo-clip-higher-entropy-collapse/">njx-njx.github.io</a>）<br>证据分级：论文一手 &gt; 书/代码一手 &gt; 二手讲解（回对过原文）&gt; 推算/定性示意 [已标注] · 图内数字可点击下钻</p>
+    <div class="scroll-hint"><span></span>SCROLL</div>
+  </div>

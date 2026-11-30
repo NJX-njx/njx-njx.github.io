@@ -1,0 +1,204 @@
+---
+title: 比率用错了单位 · GSPO 序列级重要性采样交互研报
+description: GRPO 沿用 PPO 的 token 级重要性比率，Qwen 团队认定这是对重要性采样的根本误用。GSPO 把比率、裁剪、优化全部提到序列级：被裁掉的
+  token 多两个数量级，训练反而更高效。
+---
+
+<!-- ═══ §0 关键结论 ═══ -->
+<section id="sec-exec" class="band">
+  <div class="prose">
+    <p class="sec-no">§0 · 关键结论</p>
+    <h2>一句话：奖励给整条序列，校正却在 token 级——单位错配</h2>
+    <p class="dek">RLVR 的奖励是给整条序列的（答对 1 分答错 0 分），而 GRPO 的校正和裁剪都发生在 token 级。GSPO 论文把症结提炼成一句话：<b>优化目标的单位应当匹配奖励的单位</b>。单位错配，校正越「认真」，伤害越精确。</p>
+    <p>GSPO 的改动看上去只是换了一个比率的定义：把逐 token 的重要性比率换成整条序列似然比的<b>几何平均</b> s_i，裁剪与优化随之整体搬到序列级。但由此引出的数字全都反直觉：裁剪带收窄<b>三个数量级</b>（从 0.2/0.27 到 3e-4/4e-4）<button class="src" data-k="K7">◆</button>；被裁掉的 token 比例反而高<b>约两个数量级</b>，训练效率和 benchmark 却更好<button class="src" data-k="K9">◆</button>；MoE 模型再也不用 Routing Replay 补丁<button class="src" data-k="K10">◆</button>。</p>
+  </div>
+  <div class="wide xl"><div id="magnitude-chart" class="chart-frame"></div></div>
+  <div class="wide xl"><div id="metric-strip" class="chart-frame"></div></div>
+  <div class="prose">
+    <p>这条报告按论证链展开：§1 先看病灶现场（一个补丁如何暴露问题、重要性采样为什么「失效」），§2 拆 GSPO 的序列级机制（几何平均与长度归一化），§3 从梯度视角看清两种方案的本质差别，§4 过三个实验事实，§5 追问裁剪范围 3e-4/4e-4 是怎么定的，§6 给出作者的三个保留意见，§7 把它和上一篇 DAPO 的 Clip-Higher 对上。</p>
+    <blockquote class="quote-card">
+      <p class="q-text">优化目标的单位应当匹配奖励的单位。</p>
+      <p class="q-who">— <b>GSPO 论文 · 症结提炼</b></p>
+      <div class="q-why"><span class="q-lab">语境</span>RLVR 的奖励给整条序列，GRPO 的校正和裁剪却都在 token 级。
+        <span class="q-lab why">为何重要</span>这句话是整个改动的合法性来源：序列级裁剪把整条 response 从梯度估计中剔除——样本要么整个用，要么整个不用，粒度与奖励对齐了。</div>
+    </blockquote>
+  </div>
+</section>
+
+<!-- ═══ §1 病灶 ═══ -->
+<section id="sec-lesion" class="band">
+  <div class="prose">
+    <p class="sec-no">§1 · 病灶现场</p>
+    <h2>一个补丁暴露的问题</h2>
+    <p class="dek">2025 年中之前，用 GRPO 训 MoE 模型需要一个专门的补丁。补丁能跑，但代价实打实；更麻烦的是，即便有补丁，崩溃照样发生。</p>
+    <p>Qwen 团队在论文里交代了他们此前的办法——<b>Routing Replay</b>：采样时把旧策略激活的专家路由缓存下来，计算重要性比率时在新策略上「重放」这套路由，让比率的分子分母跑同一张激活网络。之所以需要它，是因为他们观察到一个数字：48 层的 Qwen3-30B-A3B，每做一次梯度更新，同一条 rollout 样本在新策略下激活的专家约有 <b>10%</b> 与旧策略不同<button class="src" data-k="K1">◆</button>。路由一变，逐 token 概率跟着变，token 级比率剧烈波动，GRPO 直接不收敛。</p>
+    <p>补丁的代价：额外的显存和通信开销，而且强制新策略走旧路由等于限制模型的实际容量。更麻烦的是另一件事——即便有补丁，大模型长回答任务上的 GRPO 仍会发生<b>不可逆的模型崩溃</b>。论文的措辞很重：崩溃一旦发生，回退 checkpoint、细调裁剪范围、延长生成长度、换 RL query，全都救不回来<button class="src" data-k="K2">◆</button>。</p>
+  </div>
+  <div class="wide xl"><div id="moe-chart" class="chart-frame"></div></div>
+  <div class="prose">
+    <h3 class="sub-h">重要性采样为什么会「失效」</h3>
+    <p>先把重要性采样（IS）本身写出来。要用行为分布 π<sub>beh</sub> 的样本，估计目标分布 π<sub>tar</sub> 下函数 f 的期望：</p>
+    <p class="formula">E<sub>z~π<sub>tar</sub></sub>[f(z)] = E<sub>z~π<sub>beh</sub></sub>&nbsp;<b>[</b>&nbsp;<span class="f-hl">w(z)</span>·f(z)&nbsp;<b>]</b>，&nbsp; w(z) = π<sub>tar</sub>(z) / π<sub>beh</sub>(z)</p>
+    <p>这个恒等式成立不靠比率本身，靠的是<b>大量样本的平均</b>：N≫1 时，随机比率 w 的涨落被平均掉，估计才收敛到真值。单个样本乘上 w，起不到任何校正作用，只是给 f(z) 乘了一个高方差的随机数<button class="src" data-k="K4">◆</button>。下面这个蒙特卡洛实验把这句话变成可见的：抽 1 个样本时估计值乱跳，平均足够多才收敛。</p>
+  </div>
+  <div class="wide"><div id="is-chart" class="chart-frame"></div></div>
+  <div class="prose">
+    <p>现在看 GRPO 在做什么。它对每个 token 算比率 w<sub>i,t</sub>(θ) = π<sub>θ</sub>(y<sub>i,t</sub>|x,y<sub>i,&lt;t</sub>) / π<sub>θold</sub>(y<sub>i,t</sub>|x,y<sub>i,&lt;t</sub>)。其中第 t 步的 next-token 分布里<b>只采了一个样本</b> y<sub>i,t</sub>。也就是说，每个比率都是拿单个样本对单步分布做「校正」——按上面的判据，这根本不构成 IS 校正，它只是往梯度里注入了一个逐 token 的随机权重。序列越长，累积的随机权重越多；模型越大越稀疏（MoE），单个权重的方差越大。clipping 再把超出范围的 token 梯度清零，噪声就被放大成「随机抹掉一部分 token 的学习信号」<button class="src" data-k="K3">◆</button>。</p>
+    <div class="note-box">
+      <p><b>诚实补一句：这是批评角度，不是公理。</b>GRPO 这么写并非没有理论来源——把每个 token 看作一步 action、整条轨迹的 IS 比率分解为逐步比率，是标准 RL 的推导路径。问题出在实现层面把逐 token 比率当作独立的校正权重逐个使用、逐个裁剪：这一步近似在大词表、长轨迹、单样本的条件下不再无害。这是 GSPO 论文的批评角度，读者可以保留自己的判断。</p>
+    </div>
+  </div>
+</section>
+
+<!-- ═══ §2 序列级机制 ═══ -->
+<section id="sec-mech" class="band">
+  <div class="prose">
+    <p class="sec-no">§2 · 序列级机制</p>
+    <h2>比率、裁剪、优化，全部换到序列级</h2>
+    <p class="dek">和 GRPO 的差别一眼可见：min-clip 外面没有了逐 token 求和，一条 response 整体只占目标函数里的一项。</p>
+    <p class="formula">J<sub>GSPO</sub>(θ) = E&nbsp;<b>[</b>&nbsp;(1/G)·Σ<sub>i</sub>&nbsp;min(&nbsp;<span class="f-hl">s_i(θ)</span>·Â_i ,&nbsp; clip(&nbsp;<span class="f-hl">s_i(θ)</span>, 1−ε, 1+ε )·Â_i&nbsp;)&nbsp;<b>]</b></p>
+    <p>advantage 还是组内归一化的 Â_i（用组内奖励的均值和标准差标准化），整条 response 共享。核心是序列级比率 s_i 的定义——<b>下面这个公式每个部件都可以点击拆解</b>：</p>
+  </div>
+  <div class="prose">
+    <div class="formula-xl" id="formula-dissect">
+      <span class="f-part" data-part="si">s_i(θ)</span>
+      <span class="f-eq">=</span>
+      <span class="f-part" data-part="pow"><span class="f-big">(</span><span class="f-part" data-part="lik">π_θ(y_i|x) / π_θold(y_i|x)</span><span class="f-big">)</span><sup class="f-sup">1/|y_i|</sup></span>
+      <span class="f-eq">=</span>
+      <span class="f-part" data-part="exp">exp</span><span class="f-big">(</span>
+      <span class="f-part" data-part="mean"><span class="f-frac"><span class="f-num">1</span><span class="f-den">|y_i|</span></span> Σ<sub>t</sub> log <span class="f-part" data-part="lr">π_θ(y_{i,t}|·) / π_θold(y_{i,t}|·)</span></span>
+      <span class="f-big">)</span>
+    </div>
+    <div class="f-explain" id="formula-explain">
+      <p class="fe-k">FORMULA DISSECTION · 点击上方部件</p>
+      <p class="fe-t" id="fe-title">整条序列似然比的几何平均</p>
+      <p class="fe-d" id="fe-desc">等价于逐 token 对数比率的算术平均再取 exp。点任意部件看它在论证链里的角色。</p>
+    </div>
+  </div>
+  <div class="prose">
+    <div class="term-mag">
+      <article class="term" tabindex="0">
+        <h3 class="t-abbr">s_i</h3>
+        <p class="t-full">序列级比率 · 几何平均</p>
+        <p class="t-gist">整条 response 共用一个比率，数值范围与序列长度解耦。</p>
+        <div class="t-more"><p>s_i = (π_θ(y_i|x)/π_θold(y_i|x))^{1/|y_i|}。它不是某个 token 的比率，而是整条序列的「平均倾斜程度」：几千个逐 token 涨落被平均成一个贴 1 小幅波动的数。裁剪、min、梯度全部以它为单位。</p></div>
+        <p class="t-hint">Hover 看完整定义</p>
+      </article>
+      <article class="term" tabindex="0">
+        <h3 class="t-abbr">1/|y|</h3>
+        <p class="t-full">长度归一化 · 不能省</p>
+        <p class="t-gist">几千个比率连乘会被少数 token 引爆；归一化后一个 ε 通吃。</p>
+        <div class="t-more"><p>不归一化，几千个比率连乘，少数几个 token 的似然变化就能让总比率剧烈波动，且不同长度的 response 需要不同裁剪范围，ε 根本没法设。归一化之后 s_i 与序列长度解耦。本地教材 hands-on-modern-rl 第 16.4 节的 GSPO 公式漏了这一项——漏掉它，整条论证链就断了<button class="src" data-k="K15">◆</button>。</p></div>
+        <p class="t-hint">Hover 看完整定义</p>
+      </article>
+      <article class="term" tabindex="0">
+        <h3 class="t-abbr">ε</h3>
+        <p class="t-full">裁剪带 · 3e-4 / 4e-4</p>
+        <p class="t-gist">比 token 级窄三个数量级，且左右不对称。</p>
+        <div class="t-more"><p>GRPO 用 0.2/0.27（精心调过的 token 级边界），GSPO 用 3e-4/4e-4。几何平均把涨落压小，s_i 天然贴 1，裁剪带必须窄才有意义。换算：3e-4 对应平均每 token 约 0.03% 的对数漂移<button class="src" data-k="K8">◆</button>。右界比左界宽 33%——这个不对称是 §7 的主角；ε 本身的选取逻辑是 §5 的主角（K19）。</p></div>
+        <p class="t-hint">Hover 看完整定义</p>
+      </article>
+    </div>
+  </div>
+  <div class="prose">
+    <p>裁剪的含义也随之改变。GRPO 的裁剪是把单个 token 的梯度清零——信号被切碎，但样本还在；GSPO 的裁剪是把整条 response 从梯度估计中剔除——<b>样本要么整个用，要么整个不用</b>。这和「奖励给整条序列」在粒度上对齐了。下面这张图演示几何平均的方差压缩：逐 token 对数比率大幅波动，平均成一个 s_i 后，分布收成一根针。拖动序列长度看针怎么变窄。</p>
+  </div>
+  <div class="wide xl"><div id="geomean-chart" class="chart-frame"></div></div>
+</section>
+
+<!-- ═══ §3 梯度视角 ═══ -->
+<section id="sec-grad" class="band">
+  <div class="prose">
+    <p class="sec-no">§3 · 梯度视角</p>
+    <h2>不等权 vs 等权：差别落在每个 token 前面乘的是什么</h2>
+    <p class="dek">把两个目标的梯度展开（论文公式 8–12），根本差别落在一个地方：逐 token 的 ∇log π 前面乘的是什么。</p>
+    <p>GRPO 的梯度里，token t 的 ∇log π 乘的是<b>它自己的比率</b> w<sub>i,t</sub>。经过 min-clip 后，这些逐 token 权重分布在 (0, 1+ε]（Â_i&gt;0 时）或 [1−ε, +∞)（Â_i&lt;0 时）——同一条 response 内部，不同 token 拿到的梯度权重可以差出量级，且随训练步数累积，后果难以预测<button class="src" data-k="K6">◆</button>。</p>
+    <p>GSPO 的梯度里，同一条 response 的所有 token 共享<b>同一个标量权重</b> s_i：</p>
+    <p class="formula">∇J<sub>GSPO</sub> = E&nbsp;<b>[</b>&nbsp;(1/G)·Σ<sub>i</sub>&nbsp;<span class="f-hl">s_i(θ)·Â_i</span> · (1/|y_i|)·Σ<sub>t</sub>&nbsp;∇log π_θ(y_{i,t}|·)&nbsp;<b>]</b></p>
+    <p>每个 token 对更新的贡献只相差它们自身 ∇log π 的大小，不再有逐 token 的随机权重调制。论文把这称为消除 GRPO 的不稳定因素。下面这条 40-token 的 response 把两种权重画在一起：左边 GRPO 逐 token 不等权（还随机抹掉几个），右边 GSPO 全序列等权。</p>
+  </div>
+  <div class="wide xl"><div id="grad-chart" class="chart-frame"></div></div>
+</section>
+
+<!-- ═══ §4 实验证据 ═══ -->
+<section id="sec-evidence" class="band">
+  <div class="prose">
+    <p class="sec-no">§4 · 三个实验事实</p>
+    <h2>证据：裁得多一百倍，效率反而更高</h2>
+    <p class="dek">实验设置本身就值得注意：冷启动模型，每个 rollout batch 切成 4 个 mini-batch 做梯度更新——标准的 off-policy 场景，正是「clip 真正开始工作」的场景。</p>
+    <p>设置细节：Qwen3-30B-A3B-Base 经 SFT 冷启动；每个 rollout batch 切 <b>4 个</b> mini-batch，策略在批内多次更新，比率才会偏离 1<button class="src" data-k="K7">◆</button>。GRPO 基线的裁剪范围 0.2/0.27 是精心调过的，GSPO 用 3e-4/4e-4。</p>
+    <ul class="laws">
+      <li><b>事实一 · ε 差三个数量级，不是笔误，是平均的必然。</b>token 级比率单个就能冲到 1.2；序列级比率是逐 token 对数比率的平均再取 exp，平均会把正负涨落抵消掉，s_i 天然贴着 1 小幅波动。这笔账可以算细（<b>以下为推算，论文没有报告这些统计量</b><button class="src" data-k="K17">◆</button>）：设一次 mini-batch 更新后，平均每个 token 的对数比率漂移标准差为 σ（比如 5%），回答长 L，各 token 漂移近似独立，则平均后的漂移标准差缩到 <b>σ/√L</b>——L=2000 时约为 <b>1/45</b>。给这样一个几乎不动的比率配 ±0.2 的带，它永远也碰不到边，裁剪等于不存在，所以 GSPO 必须收到万分之几：<b>0.2 / 3e-4 ≈ 667</b>，三个数量级的收窄就是这么来的。换个说法：3e-4 的容忍带对应平均每 token 只允许约 0.03% 的对数漂移<button class="src" data-k="K8">◆</button>。假设的成色也要交代：实际训练中各 token 的漂移并不独立（一次更新会成片地抬高或压低相似上下文的概率），真实缩小倍数到不了 √L——但这只会让事实二的结论更强。</li>
+      <li><b>事实二 · 被裁的 token 多一百倍，效率反而更高。</b>带窄了一千倍，被裁的反而多一百倍——听起来矛盾，两笔账乘起来就不矛盾（推算同上<button class="src" data-k="K18">◆</button>）。第一笔：<b>相对各自的波动幅度，带反而更窄了</b>。波动只缩约 45 倍，带缩了 667 倍，拿各自的波动当尺子量，GSPO 的带比 GRPO 窄约 <b>15 倍</b>（√L/667），s_i 出界比 w_t 出界容易得多。代入具体数（σ=5%、漂移近似高斯）：GRPO 的 0.2 相当于 4σ，单个 token 出界概率为万分之几；GSPO 的 3e-4 只相当于约 <b>0.27σ</b>（0.0003/(0.05/45)），每条 response 有过半概率整条出局。第二笔：<b>出界按整条算账</b>。GRPO 一个 token 出界只废它自己；GSPO 出界一次，整段几千 token 全部被剔除。两个因素相乘，被裁 token 总数就是 GRPO 的约一百倍——论文图 2 实测的裁剪比例差正好是约两个数量级，量级对得上<button class="src" data-k="K9">◆</button>。真正反直觉的是后半句：用于训练的 token 更少，训练效率和 benchmark 却更好（AIME'24 / LiveCodeBench / CodeForces 三条曲线都赢）。论文的解读：GRPO 的 token 级梯度估计本来就噪声大，被随机保留下来的那部分并不比被裁掉的部分更有用；GSPO 的序列级筛选提供了更可靠的学习信号。</li>
+      <li><b>事实三 · MoE 不再需要 Routing Replay。</b>序列似然 π_θ(y_i|x) 对路由抖动不敏感——10% 的专家换了，单个 token 的概率可能明显变化，但整条序列的似然不会剧变。GSPO 只关心后者，直接正常算比率就能收敛，补丁的显存、通信开销全省了，模型也不再被旧路由束缚<button class="src" data-k="K10">◆</button>。</li>
+    </ul>
+  </div>
+  <div class="wide xl"><div id="paradox-chart" class="chart-frame"></div></div>
+  <div class="prose">
+    <blockquote class="quote-card">
+      <p class="q-text">少而干净，胜过多而脏。</p>
+      <p class="q-who">— <b>博客正文 · §证据（对论文解读的概括）</b></p>
+      <div class="q-why"><span class="q-lab">语境</span>GRPO 的 token 级梯度估计噪声大，被随机保留下来的那部分并不比被裁掉的部分更有用。
+        <span class="q-lab why">为何重要</span>这把「clip fraction 高」从警报重新解释成筛选在起作用的证据——序列级裁剪剔除的是整个「坏样本」，不是随机 token。</div>
+    </blockquote>
+    <h3 class="sub-h">顺带一个基建红利（论文 §5.4）</h3>
+    <p>工程上训练引擎（Megatron）和推理引擎（SGLang、vLLM）存在精度差异，GRPO 必须用训练引擎把旧策略的似然重算一遍才敢用；序列级似然对精度差异的容忍度高得多，<b>GSPO 可以直接用推理引擎返回的似然做优化，省掉重算</b><button class="src" data-k="K11">◆</button>。对 partial rollout、多轮 RL、训推分离架构，这是实打实的吞吐红利。</p>
+  </div>
+</section>
+
+<!-- ═══ §5 附：裁剪范围是怎么定的（2026-08-29 新增） ═══ -->
+<section id="sec-eps" class="band">
+  <div class="prose">
+    <p class="sec-no">§5 · 附：裁剪范围 3e-4/4e-4 是怎么定的</p>
+    <h2>论文没说，外界只能推断——而且不能照搬</h2>
+    <p class="dek">论文层面：没说。GSPO 论文只给了结果（左界 3e-4、右界 4e-4），没有选取过程，没有针对裁剪范围的消融。为什么是这个数而不是 1e-4 或 1e-3，外界无从得知；合理的猜测是作者在自家配置（Qwen3-30B-A3B 冷启动、每 batch 分 4 个 mini-batch）上试出来的，但这只是猜测。</p>
+    <p>原则层面（<b>以下为推断，不是论文内容</b><button class="src" data-k="K19">◆</button>）：裁剪范围的工作是放过正常波动、拦住异常波动，所以它应当定在 s_i 日常波动幅度的一个小倍数上：</p>
+    <p class="formula">ε ≈ k · σ / √L</p>
+    <p>其中 σ 是一次更新后逐 token 对数比率的漂移幅度，L 是回答长度，k 是想放过的波动倍数。把 §4 的演示数（σ=5%、L=2000）代入，σ/√L ≈ 0.0011，论文的 3e-4 相当于 <b>k ≈ 0.27</b>——只放过约四分之一的日常波动，是很严的筛选，与实测「裁掉百分之几十 token」互相印证。</p>
+    <p>这个框架同时说明 3e-4 <b>不能照搬</b>，它和三件事耦合：<b>off-policy 程度</b>（数据越陈旧 σ 越大，ε 要相应放宽，否则样本全被裁光）；<b>回答长度</b>（L 越长平均后波动越小，同样的 ε 越严，32k 与 2k 的合适取值差约 4 倍）；<b>想要的裁剪力度</b>（最优裁剪比例没有公开数据，复现只能自己扫参）。换一套配置，这个数就要重新定。</p>
+  </div>
+  <div class="wide xl"><div id="eps-chart" class="chart-frame"></div></div>
+</section>
+
+<!-- ═══ §6 三个保留意见 ═══ -->
+<section id="sec-caveat" class="band">
+  <div class="prose">
+    <p class="sec-no">§6 · 三个保留意见</p>
+    <h2>论文没点破的前提与代价</h2>
+    <p class="dek">GSPO 的改进不宜理解为「恢复了重要性采样的理论正确性」——它没有。它真正做的是三件工程论证的合流，扎实，但不是定理。</p>
+    <ul class="laws">
+      <li><b>一 · 「单样本」批评同样适用于 GSPO 自己。</b>s_i 也是从单条样本 y_i 算出的比率，同样没有 N≫1 的平均。论文的 IS 论证是直觉性的，不是形式化的。它真正做的是三件事的合流：<b>单位对齐</b>（被裁的是整个「坏样本」而非随机 token）、<b>方差归一</b>（1/|y| 把数值范围压到统一）、<b>等权梯度</b>（消除逐 token 不等权的累积）<button class="src" data-k="K16">◆</button>。</li>
+      <li><b>二 · 几何平均是稀释器，好坏同体。</b>一条一万 token 的 CoT 里，某个关键 token 的概率漂移 50%，对 s_i 的贡献只有 e^(log1.5/10000) ≈ <b>1.00004</b>，几乎不可见<button class="src" data-k="K12">◆</button>。对训练-推理引擎的精度噪声，稀释是特性（这正是基建红利的来源）；对「关键 token 被策略更新改掉」的检测，稀释是漏洞。GSPO 能正常工作，恰恰因为它配了万分之三量级的极窄裁剪带——靠平均漂移而不是单点漂移做信任域判断。这套组合在超长 CoT 上是否会对某些失效模式失明（比如策略只在一小段推理上大幅偏离，平均后被放过），论文没有回答。</li>
+      <li><b>三 · 序列级裁剪放弃了「部分正确」样本的利用方式。</b>一条 response 90% 的推理都对、最后一步算错，GSPO 把它整个用或整个扔。论文给的出路是 <b>GSPO-token</b> 变体：用 stop-gradient 把序列级权重 s_i（只取数值、不回传梯度）与逐 token 项 π_θ/sg[π_θ] 拼起来，目标、裁剪条件、理论梯度与 GSPO 完全等价，但允许逐 token 定制 advantage——为多轮 RL 和细粒度奖励留的口子。这条路线的另一端是 <b>VAPO</b>：干脆把 value model 请回来做 token 级信用分配<button class="src" data-k="K13">◆</button>。序列级与 token 级不是对错之争，而是「信用分配粒度」这个老问题的两种工业回答。</li>
+    </ul>
+    <p>下面这个计算器把保留意见二做成可算的：拖动「关键 token 漂移」和「序列长度」，看它对 s_i 的贡献落在裁剪带的里面还是外面。</p>
+  </div>
+  <div class="wide xl"><div id="dilution-chart" class="chart-frame"></div></div>
+</section>
+
+<!-- ═══ §7 与 Clip-Higher 的关系 ═══ -->
+<section id="sec-clip" class="band">
+  <div class="prose">
+    <p class="sec-no">§7 · 与 Clip-Higher 的关系</p>
+    <h2>同一病灶，同方向的药——还有一个没人点破的细节</h2>
+    <p class="dek">病灶同为 off-policy 下 token 级 clip 的结构性缺陷：DAPO 的解法是调边界，GSPO 的解法是换单位。两者不互斥。</p>
+    <p>上一篇写 DAPO 的 Clip-Higher（<a href="/reports/dapo-clip-higher-entropy-collapse/">交互研报</a> / <a href="/posts/dapo-clip-higher-entropy-collapse/">博客正文</a>）：上界 0.2 抬到 0.28，放探索 token 一马。GSPO 则是整个 response 共用一个比率。两者不互斥——Qwen 的实践就是 GSPO 叠加 Dr.GRPO 式的去归一化偏差修正。</p>
+    <p>还有个细节值得点破：GSPO 论文的裁剪范围 3e-4 / 4e-4 本身就是<b>不对称的</b>——右界比左界宽，给强化方向（Â&gt;0 时比率向上突破）多留了 <b>33%</b> 的空间。这不就是序列级版本的 Clip-Higher 吗。论文没有讨论这个不对称的来历，但方向与 DAPO 的逻辑一致：好的样本，让它走得更远一点<button class="src" data-k="K14">◆</button>。两个团队在同一病灶上独立开出了同方向的药，这比任何单篇论文的消融都更能说明问题。</p>
+  </div>
+  <div class="wide"><div id="asym-chart" class="chart-frame"></div></div>
+</section>
+
+<!-- ═══ §8 未决问题 ═══ -->
+<section id="sec-open" class="band">
+  <div class="prose">
+    <p class="sec-no">§8 · 未决问题</p>
+    <h2>三个还没有答案的问题</h2>
+    <ul class="laws">
+      <li><b>① ε 的选取方法本身没有公开。</b>3e-4/4e-4 只有结果没有消融，ε ≈ k·σ/√L 只是本文的推断框架（§5）；k 的最优区间、与 clip-higher 式不对称边界叠加的效果，都需要公开复现<button class="src" data-k="K19">◆</button>。</li>
+      <li><b>② 稀释效应在超长 CoT 上是否系统性失明。</b>几何平均的稀释效应在 32k token 以上的超长 CoT 上是否会系统性放过「局部剧变」，需要构造性实验验证。</li>
+      <li><b>③ GSPO-token 在多轮 agentic RL 里的实际效果。</b>与 turn 级奖励配合的表现如何，目前只有 Qwen 内部数据。</li>
+    </ul>
+  </div>
+</section>
+
+<!-- ═══ Sources 页脚 ═══ -->

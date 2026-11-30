@@ -1,0 +1,25 @@
+<canvas id="cover-canvas"></canvas>
+  <canvas id="cover-canvas-x" style="display:none"></canvas>
+  <canvas id="cover-canvas-w" style="display:none"></canvas>
+  <div class="cover-inner">
+    <p class="cover-kicker">SFT ANATOMY · POST-TRAINING · DATA AS OF 2026-08-28</p>
+    <h1 class="cover-title">解剖一个极简<br><span class="cover-num">SFT 训练器</span></h1>
+    <p class="cover-sub">7 个工程决策，对照 2 套教材、4 个生产框架、6 路信息源</p>
+    <p class="cover-lede">TRL 的 SFTTrainer 一行就能训，为什么要手写？因为那一行里藏着十几个默认决策——其中三个恰好是社区排错清单的前几名。本报告把每个旋钮摆到台面上：哪些有共识，哪些是配方之争，哪些两本教材各自糊弄过去了。</p>
+    <div class="cover-chips">
+      <button class="chip" data-goto="#sec-exec">核心发现</button>
+      <button class="chip" data-goto="#sec-matrix">决策矩阵</button>
+      <button class="chip" data-goto="#sec-masking">masking 裁决</button>
+      <button class="chip" data-goto="#sec-data">数据光谱</button>
+      <button class="chip" data-goto="#sec-gates">Stage 2 闸门</button>
+      <button class="chip" data-goto="#sec-odds">未决问题</button>
+    </div>
+    <p class="cover-anchor">事实分级：源码已验证 > 论文/卡片 > 社区经验（标注存疑）· 交互报告配套 <a href="https://njx-njx.github.io/posts/forge-sft-anatomy/" style="color:inherit">blog 原文</a></p>
+    <div class="cover-mode" id="cover-mode" aria-label="封面变体">
+      <button data-mode="rec" class="on">A · 锻打递归</button>
+      <button data-mode="x">B · 工位爆炸</button>
+      <button data-mode="w">C · 蓝图线稿</button>
+      <button data-mode="d">D · 开箱</button>
+    </div>
+    <div class="scroll-hint"><span></span>SCROLL</div>
+  </div>

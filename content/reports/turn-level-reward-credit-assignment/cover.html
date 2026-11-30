@@ -1,0 +1,23 @@
+<!-- ═══ 封面 · 5 轮失败轨迹：ORM / PRM 归因着色切换 ═══ -->
+
+  <canvas id="cover-canvas"></canvas>
+  <div class="cover-inner">
+    <p class="cover-kicker">AGENTIC RL · REWARD CREDIT ASSIGNMENT · 2026-08-31</p>
+    <h1 class="cover-title">7 轮交互失败了，<br><span class="cover-num">该怪谁？</span></h1>
+    <p class="cover-sub">多轮轨迹的奖励归因，怎么进 GRPO / GSPO</p>
+    <p class="cover-lede">单轮 RL 里整个 response 共享一个 advantage，"全对全错"天经地义。到了多轮 agentic RL：第 1 轮搜索做对了、第 2 轮 query 跑偏、最后答错——环境只回一个数。这个数该怎么分摊到每一轮，变成一个真实的设计决策。本报告沿形式化层、对照实验、归因谱系拆到 GSPO-token 为 multi-turn 留的那个口子。</p>
+    <div class="cover-chips">
+      <button class="chip" data-goto="#sec-exec">§0 执行摘要</button>
+      <button class="chip" data-goto="#sec-formal">形式化层</button>
+      <button class="chip" data-goto="#sec-exp">对照实验</button>
+      <button class="chip" data-goto="#sec-routes">归因谱系</button>
+      <button class="chip" data-goto="#sec-gspo">GSPO 的口子</button>
+    </div>
+    <div class="cover-mode" id="cover-mode" aria-label="归因口径切换">
+      <button data-attrib="orm-zero" class="on">ORM · 零信号</button>
+      <button data-attrib="orm-blame">ORM · 连坐 −1</button>
+      <button data-attrib="prm">PRM · 逐步评分</button>
+    </div>
+    <p class="cover-hintline" id="cover-hintline"><b>ORM 零信号</b>：失败 → 每轮 credit 全是 0.000，<b>全员沉默</b>（0 × γ = 0，零信号反向传播）。点击上方胶囊切换归因口径。</p>
+    <p class="cover-anchor">证据分级：论文一手 &gt; 教材 &gt; 教材转引 &gt; 推断 [标注] · 全部论点忠实转写自 blog · <a href="https://njx-njx.github.io/posts/turn-level-reward-credit-assignment/">原文《7 轮交互失败了该怪谁》</a></p>
+  </div>

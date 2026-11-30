@@ -1,0 +1,22 @@
+<!-- ═══ 封面 · 双引擎分路图：同一份权重，两条前向路径，两条渐渐错开的概率带 ═══
+     画布根据文字分栏实际占用宽度来定位，避免与 cover 文本重叠；
+     点击画布在 BF16（两条带错开）与 FP16（两条带重合）之间切换。 -->
+
+  <canvas id="cover-canvas"></canvas>
+  <div class="cover-inner">
+    <p class="cover-kicker">RL POST-TRAINING · 训练推理不一致 · TIS</p>
+    <h1 class="cover-title">同一个模型，<br><span class="cover-num">两个概率</span></h1>
+    <p class="cover-sub">名义上的 on-policy，实际已经变成 off-policy</p>
+    <p class="cover-lede">现代 LLM RL 框架被拆成两半：rollout 跑推理引擎（vLLM / SGLang），训练用训练引擎（Megatron / FSDP）。两边加载同一份权重，理论上是同一个策略 π；但 kernel、归约顺序、并行切分与 MoE 门控的细微差异叠加后，推理引擎实际对应另一个策略 μ——数据从 μ 采样，梯度按 π 计算。Sea AI Lab 的论文（arXiv:2510.26788）把根源归到 BF16 的 7 位尾数：换 FP16 后两个引擎几乎重合，「修正不一致」的算法失去修正对象。</p>
+    <div class="cover-chips">
+      <button class="chip" data-goto="#sec-exec">关键结论</button>
+      <button class="chip" data-goto="#sec-mech">机制</button>
+      <button class="chip" data-goto="#sec-harm">两个后果</button>
+      <button class="chip" data-goto="#sec-patch">补丁谱系</button>
+      <button class="chip" data-goto="#sec-precision">精度根源</button>
+      <button class="chip" data-goto="#sec-layers">四层防线</button>
+      <button class="chip" data-goto="#sec-judge">判断与未决</button>
+    </div>
+    <p class="cover-anchor">本报告为博客正文配套的交互版 · 正文：<a href="https://njx-njx.github.io/posts/tis-train-inference-mismatch/">njx-njx.github.io/posts/tis-train-inference-mismatch/</a> · 论文 <a href="https://arxiv.org/abs/2510.26788">arXiv:2510.26788</a> · 工程路线 <a href="https://www.lmsys.org/blog/2025-11-25-fp8-rl/">LMSYS Unified FP8</a><br>证据分级：论文一手 &gt; 工程博客一手 &gt; 二手转述（Notion 报告）&gt; 推算/作者判断 [已标注] · 图内数字可点击下钻 · 点击画布在 BF16 / FP16 两种计算精度间切换</p>
+    <div class="scroll-hint"><span></span>SCROLL</div>
+  </div>

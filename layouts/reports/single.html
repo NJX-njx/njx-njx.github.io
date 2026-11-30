@@ -1,0 +1,49 @@
+{{- $report := . }}
+{{- $article := site.GetPage (printf "/posts/%s" .File.ContentBaseName) }}
+{{- if not $article }}
+  {{- errorf "Report %s needs a corresponding article in content/posts" .Path }}
+{{- end }}
+{{- $css := slice (resources.Get "css/core/theme-vars.css" | minify) (resources.Get "css/common/header.css" | minify) (resources.Get "css/report.css" | minify) | resources.Concat "reports/report.css" }}
+{{- $js := slice (resources.Get "js/report.js" | minify) | resources.Concat "reports/report.js" -}}
+<!doctype html>
+<html lang="{{ .Language.Locale }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ .Title }}</title>
+  <meta name="description" content="{{ .Description }}">
+  <link rel="canonical" href="{{ .Permalink }}">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="{{ site.Title }}">
+  <meta property="og:title" content="{{ .Title }}">
+  <meta property="og:url" content="{{ .Permalink }}">
+  {{- range first 1 site.Params.images }}
+  <meta property="og:image" content="{{ . | absURL }}">
+  {{- end }}
+  <meta property="og:description" content="{{ .Description }}">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="{{ site.Params.assets.favicon32x32 | relURL }}" sizes="32x32">
+  <link rel="apple-touch-icon" href="{{ site.Params.assets.apple_touch_icon | relURL }}">
+  {{- with .Resources.Get "styles.css" }}
+  <link rel="stylesheet" href="{{ .RelPermalink }}">
+  {{- end }}
+  <link rel="stylesheet" href="{{ $css.RelPermalink }}">
+  <script src="{{ $js.RelPermalink }}"></script>
+</head>
+<body>
+  {{- with $article }}{{ partial "report_header.html" (dict "report" $report "article" .) }}{{ end }}
+  {{- with .Resources.Get "navigation.html" }}{{ .Content }}{{ end }}
+  {{- with .Resources.Get "cover.html" }}
+  <header id="cover">{{ .Content }}</header>
+  {{- end }}
+  <main>{{ .Content }}</main>
+  {{- with .Resources.Get "sources.html" }}
+  <footer id="sec-sources">{{ .Content }}</footer>
+  {{- end }}
+  {{- with .Resources.Get "sidebar.html" }}{{ .Content }}{{ end }}
+  {{- with .Resources.Get "interactions.html" }}
+  <div id="drill-card" hidden></div>
+  {{ .Content }}
+  {{- end }}
+</body>
+</html>

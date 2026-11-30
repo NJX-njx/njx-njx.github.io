@@ -12,7 +12,7 @@
 
 站点支持双语：中文默认位于 `/`，英文位于 `/en/`。Hugo 内容页使用
 `<name>.md`（中文）与 `<name>.en.md`（英文）配对，页面头部的语言切换链接跳转到当前页的译文。
-`static/reports/` 中的交互报告保持中文，两种语言的报告目录链接到同一份报告。
+`content/reports/` 中的交互报告保持中文，两种语言的报告目录链接到同一份报告。
 
 线上地址：<https://njx-njx.github.io/>
 
@@ -33,19 +33,19 @@ content/posts/              博客文章：<slug>.md（zh）+ <slug>.en.md（en�
 content/about(.en).md       关于页，包含 FAQ
 content/search(.en).md      搜索页（layout: site-search）
 content/archives(.en).md    归档页（layout: archives）
-content/reports(.en).md     报告目录（layout: reports）
+content/reports/            中文报告内容包和中英文列表 _index 文件
 content/series/<key>/       系列标题（_index.md / _index.en.md）；tags/ 和
                             posts/ 存放普通的 _index(.en).md 栏目页
 hugo.yaml                   站点配置；按语言设置菜单和参数
 i18n/zh.yaml, i18n/en.yaml  自定义模板使用的翻译文本
 layouts/_default/           模板覆盖：
-  reports.html              报告卡片：列出存在 static/reports/<slug>/ 的文章
   site-search.html          基于内容分块的搜索界面，加载下方的 site-search.css
   index.json                基于内容分块的搜索索引，按标题章节生成记录
   single.html               主题的单页模板，加上侧边目录和抽屉
   _markup/render-passthrough.html      构建时渲染公式（KaTeX）
   _markup/render-passthrough.rss.xml   为 RSS 渲染同样的公式（MathML）
   _markup/render-link.rss.xml          将 RSS 中的站内链接改为绝对地址
+layouts/reports/            报告专用列表和详情模板（见 docs/report-template.md）
 layouts/partials/           header.html（主题头部和当前页面的语言切换）、
                             social_icons.html（X 图标）、toc.html、
                             extend_head.html（含公式页面的 KaTeX CSS）、
@@ -65,10 +65,8 @@ scripts/                    search_quality.mjs（搜索排序测试）、
                             check_site.py（HTML／资源、报告、搜索、语言和 RSS 检查）、
                             check_repo.py（Git 索引和 CI 约束检查）、
                             site_html.py（共用的 HTML 检查工具）、
-                            requirements-checks.txt（固定版本的检查依赖）、
-                            adapt_report.py（将报告接入博客主题）
+                            requirements-checks.txt（固定版本的检查依赖）
 tests/                      源文件、构建产物和 CI 的正确／错误样例
-static/reports/<slug>/      中文交互报告 HTML，依赖共享的 report.css／report.js
 static/blog-icon.png        站点标志和 favicon 的源图，取自封面中的头像
 static/favicon-16x16.png, favicon-32x32.png, apple-touch-icon.png,
   safari-pinned-tab.svg     主题头部按默认命名约定引用 mask-icon
@@ -127,9 +125,8 @@ gh run list --limit 3
   行内代码词项可以调整顺序。
 - 发布日期在未来的非草稿文章必须显式设置 `scheduled: true`。这项豁免不会安排构建任务。
   草稿和已过期页面依据 Hugo 原生元数据及统一时钟排除。
-- 报告启动时，必须在页面头部同步加载一次经典脚本 `/reports/report.js`，
-  位置在共享 CSS 之后、绘图脚本之前。适配器接受经典脚本的属性，跳过 JSON、模块和外部脚本的正文。
-  使用临时副本验证；CI 不得改写已纳入 Git 跟踪的报告。
+- 报告启动时，必须在共享 CSS 之后、绘图脚本之前同步加载一次经典脚本 `/reports/report.js`。
+  两种语言的报告列表应与 Hugo 发布的报告详情一致，每篇报告都应链接到两份配套文章。
 - 构建产物检查只检查静态 DOM 和引用，不检查运行时生成的组件。
   布局、键盘焦点、存储不可用及明暗主题行为仍需浏览器验证。
 - 检查 Git 是否跟踪了构建产物，不要仅因磁盘上存在已忽略的构建目录而报错。
@@ -155,21 +152,9 @@ gh run list --limit 3
 
 ### 添加交互报告
 
-1. 将中文报告放在 `static/reports/<slug>/index.html`，`<slug>` 与
-   `content/posts/<slug>.md` 对应。报告依赖共享资源，并非完全自包含文件。
-2. 运行 `python3 scripts/adapt_report.py static/reports/<slug>/index.html`。
-   该操作是幂等的：移除报告自己的字体，引用 `/reports/report.css` 和 `/reports/report.js`，
-   添加站点头部及 OG 标签，并将报告脚本中的颜色统一接入博客的明暗主题。
-   中性色使用 `RC("--token")`，固定颜色使用 `RD("#hex")`，在深色背景上会提亮；
-   rgba() 颜色使用 `RA(color, alpha)`。
-3. 完成上述步骤即完成登记：`/reports/` 自动列出所有存在对应报告目录的文章，
-   使用文章本身的标题、摘要和日期，并按日期从新到旧排列，无须维护额外的登记表。
-4. 检查桌面、320/390px 窄屏和两种主题，包括章节跳转、滑杆、下钻卡与刷新保留。
-   图表在加载时解析配色，因此切换主题会重载页面；存储不可用时使用页面参数
-   `report-theme` 保持本页配色，链接和 hash 不受影响，不保证跨页保存。
-5. 共享层只有 `assets/css/report.css` 和 `assets/js/report.js`，经 Hugo 发布到
-   `/reports/`。不要叠加另一套头部或 Canvas/SVG 反色滤镜。
-   `adapt_report.py` 应幂等，重新运行不得修改正文、数据或产生重复引用。
+在 `content/reports/<slug>/` 创建中文内容包，目录名与配套文章相同。
+在两篇配套文章中都加入报告链接。报告专用模板负责生成公共页面结构。
+内容包文件、主题配色和浏览器验证见 [报告模板说明](docs/report-template.md)。
 
 ### 修改样式
 

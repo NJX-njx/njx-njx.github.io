@@ -1,0 +1,23 @@
+<!-- ═══ 封面 · 交互式磁带图（四态封面的等价物）：一条 response 的逐 token 比率 ═══
+     点击画布在「GRPO 逐 token 视角」与「GSPO 序列级视角」之间切换；
+     GSPO 态下磁带塌缩为一根指针，落入必须用放大镜才看得见的 ±3e-4 裁剪带。 -->
+
+  <canvas id="cover-canvas"></canvas>
+  <div class="cover-inner">
+    <p class="cover-kicker">RL POST-TRAINING · GSPO · SEQUENCE-LEVEL IMPORTANCE SAMPLING</p>
+    <h1 class="cover-title">比率用错了单位：<br><span class="cover-num">GSPO 为什么提到序列级</span></h1>
+    <p class="cover-sub">被裁掉的 token 多两个数量级，训练反而更高效</p>
+    <p class="cover-lede">token 级重要性比率从 PPO 时代就是标配，用了八年。Qwen 团队在 GSPO 论文（arXiv:2507.18071）里认定：这是对重要性采样的根本误用——恒等式靠 N≫1 的平均成立，而每个 token 级比率都是一次单样本「校正」。它在小模型、短回答、近 on-policy 的年代被掩盖，在 MoE 长回答训练里变成不可逆崩溃的病灶。GSPO 的回答是把比率、裁剪、优化全部提到序列级。本报告拆解这条论证链，以及论文没点破的前提与代价。</p>
+    <div class="cover-chips">
+      <button class="chip" data-goto="#sec-exec">关键结论</button>
+      <button class="chip" data-goto="#sec-lesion">病灶</button>
+      <button class="chip" data-goto="#sec-mech">序列级机制</button>
+      <button class="chip" data-goto="#sec-grad">梯度视角</button>
+      <button class="chip" data-goto="#sec-evidence">实验证据</button>
+      <button class="chip" data-goto="#sec-eps">ε 的选取</button>
+      <button class="chip" data-goto="#sec-caveat">三个保留意见</button>
+      <button class="chip" data-goto="#sec-clip">与 Clip-Higher 的关系</button>
+    </div>
+    <p class="cover-anchor">本报告为博客正文的配套交互版 · 正文：<a href="/posts/gspo-sequence-level-importance-sampling/">/posts/gspo-sequence-level-importance-sampling/</a>（线上 <a href="https://njx-njx.github.io/posts/gspo-sequence-level-importance-sampling/">njx-njx.github.io</a>） · 论文 <a href="https://arxiv.org/abs/2507.18071">arXiv:2507.18071</a><br>证据分级：论文一手 &gt; 书/教材一手 &gt; 二手/本地教材（已回对）&gt; 推算/作者判断 [已标注] · 图内数字可点击下钻 · 点击画布切换 GRPO / GSPO 两种视角</p>
+    <div class="scroll-hint"><span></span>SCROLL</div>
+  </div>

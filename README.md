@@ -39,10 +39,9 @@ node scripts/search_quality.mjs public    # existing bilingual ranking regressio
 
 - Posts live in `content/posts/` as `<slug>.md` (Chinese) and `<slug>.en.md`
   (English).
-- 中文交互报告放在 `static/reports/<slug>/index.html`，与文章同名。
-  运行 `python3 scripts/adapt_report.py` 接入共享层（可重复执行）。
-  样式和主题脚本位于 `assets/css/report.css` 与 `assets/js/report.js`，
-  由 Hugo 发布到 `/reports/`；不是完全自包含 HTML。
+- 中文交互报告放在 `content/reports/<slug>/`，与配套文章同名。
+  Hugo 使用报告专用模板生成 `/reports/<slug>/`，中英文报告列表指向同一个详情页。
+  报告文件结构见 [报告模板](docs/report-template.md)。
 - Conventions, layout overrides and gotchas are in [AGENTS.md](AGENTS.md).
 
 The content checker scans all bilingual content, including helper pages and
@@ -57,8 +56,8 @@ an intentional schedule. That flag only exempts the future page from this
 check: Pages still needs a later build to publish it. Drafts and expired
 content need no production HTML.
 
-The generated-site check covers local links/resources/anchors, report startup
-dependencies and adapter stability, translation switches, search-index coverage,
+The generated-site check covers local links/resources/anchors, report listings
+and startup dependencies, translation switches, search-index coverage,
 and RSS identity/full text/MathML. Search and Archive helper pages stay out of
 RSS; `searchHidden`, `hiddenInRss` and an explicit RSS limit remain respected.
 Browser layout, focus, theme contrast and scientific correctness need separate

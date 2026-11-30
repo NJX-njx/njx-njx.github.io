@@ -13,7 +13,7 @@ reasoning RL and agentic RL, RSI, and data synthesis.
 
 站点支持双语：中文默认位于 `/`，英文位于 `/en/`。Hugo 内容页使用
 `<name>.md`（中文）与 `<name>.en.md`（英文）配对，header 跳转当前页译文。
-`static/reports/` 交互报告保持中文，两种语言的报告目录链接到同一份报告。
+`content/reports/` 交互报告保持中文，两种语言的报告目录链接到同一份报告。
 
 Production: <https://njx-njx.github.io/>
 
@@ -35,19 +35,19 @@ content/posts/              Blog posts: <slug>.md (zh) + <slug>.en.md (en)
 content/about(.en).md       About page（包含 FAQ）
 content/search(.en).md      Search page (layout: site-search)
 content/archives(.en).md    Archive page (layout: archives)
-content/reports(.en).md     Reports listing (layout: reports)
+content/reports/            Chinese report bundles and bilingual _index files
 content/series/<key>/       Series titles (_index.md / _index.en.md); tags/ and
                             posts/ hold plain _index(.en).md section pages
 hugo.yaml                   Site configuration; per-language menus/params
 i18n/zh.yaml, i18n/en.yaml  Strings used by our own templates
 layouts/_default/           Layout overrides:
-  reports.html              Reports cards: posts that have static/reports/<slug>/
   site-search.html          Chunk-based search UI (loads site-search.css below)
   index.json                Chunk-based search index (heading-section records)
   single.html               Theme single page + side TOC and drawer
   _markup/render-passthrough.html      Build-time math rendering (KaTeX)
   _markup/render-passthrough.rss.xml   Same math rendering for RSS (MathML)
   _markup/render-link.rss.xml          Site links made absolute in RSS
+layouts/reports/            Dedicated list and detail templates (see docs/report-template.md)
 layouts/partials/           header.html (theme header + page-level language
                             switch), social_icons.html (X logo), toc.html,
                             extend_head.html (KaTeX CSS on pages with math),
@@ -67,10 +67,8 @@ scripts/                    search_quality.mjs (ranking test),
                             check_site.py (HTML/resources, reports, search, languages, RSS),
                             check_repo.py (Git index + CI contracts),
                             site_html.py (shared HTML inspection),
-                            requirements-checks.txt (pinned check dependencies),
-                            adapt_report.py (fits a report into the blog theme)
+                            requirements-checks.txt (pinned check dependencies)
 tests/                      Positive/negative source, artifact and CI fixtures
-static/reports/<slug>/      中文交互报告 HTML（依赖共享 report.css/report.js）
 static/blog-icon.png        Site logo + favicon source (avatar from cover art)
 static/favicon-16x16.png, favicon-32x32.png, apple-touch-icon.png,
   safari-pinned-tab.svg     Theme head links mask-icon by default convention
@@ -133,9 +131,8 @@ gh run list --limit 3
   does not schedule a build. Drafts and expired pages are excluded using
   native Hugo metadata and the shared clock.
 - Report startup uses one synchronous classic `/reports/report.js` in the
-  head after shared CSS and before drawing scripts. The adapter accepts
-  classic script attributes and skips JSON/module/external script bodies.
-  Validate it in temporary copies; CI must not rewrite tracked reports.
+  head after shared CSS and before drawing scripts. Check both lists against
+  Hugo's report pages and confirm each report links to its companion articles.
 - Generated checks inspect static DOM and references, not runtime-created
   components. Keep browser verification for layout, keyboard focus, storage
   failure and light/dark behavior.
@@ -165,23 +162,10 @@ gh run list --limit 3
 
 ### Adding an interactive report
 
-1. 将中文报告放在 `static/reports/<slug>/index.html`，`<slug>` 与
-   `content/posts/<slug>.md` 对应。报告依赖共享资源，并非完全自包含文件。
-2. Run `python3 scripts/adapt_report.py static/reports/<slug>/index.html`
-   (idempotent). It removes the report's own font, links
-   `/reports/report.css` + `/reports/report.js`, adds the site header and OG
-   tags, and routes every color in the report's scripts through the blog's
-   light/dark theme: `RC("--token")` for neutral tokens, `RD("#hex")` for
-   fixed colors (lightened on dark paper), `RA(color, alpha)` for rgba().
-3. That is the whole registration: `/reports/` lists every post whose report
-   folder exists, using the post's own title, summary and date (newest
-   first). There is no separate registry to keep in sync.
-4. 检查桌面、320/390px 窄屏和两种主题，包括章节跳转、滑杆、下钻卡与刷新保留。
-   图表在加载时解析配色，因此切换主题会重载页面；存储不可用时使用页面参数
-   `report-theme` 保持本页配色，链接和 hash 不受影响，不保证跨页保存。
-5. 共享层只有 `assets/css/report.css` 和 `assets/js/report.js`，经 Hugo 发布到
-   `/reports/`。不要叠加另一套头部或 Canvas/SVG 反色滤镜。
-   `adapt_report.py` 应幂等，重新运行不得修改正文、数据或产生重复引用。
+Create a Chinese bundle at `content/reports/<slug>/` with the same slug as its
+two companion articles. Add the report link to both articles. The report
+template defines the shared page structure. See [the report template guide](docs/report-template.md)
+for the bundle files, color helpers and browser checks.
 
 ### Styling changes
 

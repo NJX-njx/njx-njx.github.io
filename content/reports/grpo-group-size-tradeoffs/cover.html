@@ -1,0 +1,22 @@
+<!-- ═══ 封面 · 采样组点阵：同一道题（p=0.9），G=2 / 8 / 64 三组 rollout 逐格点亮；
+     全对或全错的组是零梯度组（红框），其余是有效组（绿框）。点击画布重采一轮。
+     防重叠：图只画在文字块实测下缘之下。 ═══ -->
+
+  <canvas id="cover-canvas"></canvas>
+  <div class="cover-inner">
+    <p class="cover-kicker">RL POST-TRAINING · GRPO 组大小 · GROUP SIZE G</p>
+    <h1 class="cover-title">一道题采几条回答</h1>
+    <p class="cover-sub">G 的三重身份：baseline 的样本数 · 有效梯度组的覆盖率 · std 的分母质量</p>
+    <p class="cover-lede">GRPO 每训练一步，要为每个 prompt 采样一组 G 条回答。这个 G 取多少，各家答案差得离谱：DeepSeekMath 采 <b>64</b> 条（batch 1024，一步只过 16 个 prompt），RLHF Book 教学代码默认 <b>8</b> 条，2025 年 10 月的 2-GRPO 论文声称 <b>2</b> 条就够——同一个旋钮差出 32 倍。更麻烦的是，G 同时是两种东西：GRPO 唯一的 baseline 来源（没有 critic，组内均值就是 baseline），和训练成本最大的乘法器（G 翻倍，rollout 增殖成本就翻倍）。一个旋钮同时管信号质量和算力账单，取值却从 2 到 64 都有人能跑通——「G 到底买来了什么」值得拆开。</p>
+    <div class="cover-chips">
+      <button class="chip" data-goto="#sec-exec">关键结论</button>
+      <button class="chip" data-goto="#sec-baseline">① baseline</button>
+      <button class="chip" data-goto="#sec-coverage">② 覆盖率</button>
+      <button class="chip" data-goto="#sec-std">③ std 分母</button>
+      <button class="chip" data-goto="#sec-hedge">对冲 · 2-GRPO</button>
+      <button class="chip" data-goto="#sec-budget">成本账</button>
+      <button class="chip" data-goto="#sec-judge">未决问题</button>
+    </div>
+    <p class="cover-anchor">本报告为博客正文配套的交互版 · 正文：<a href="https://njx-njx.github.io/posts/grpo-group-size-tradeoffs/">njx-njx.github.io/posts/grpo-group-size-tradeoffs/</a> · 论文 <a href="https://arxiv.org/abs/2402.03300">arXiv:2402.03300</a> · <a href="https://arxiv.org/abs/2503.14476">arXiv:2503.14476</a> · <a href="https://arxiv.org/abs/2510.00977">arXiv:2510.00977</a> · <a href="https://arxiv.org/abs/2502.18548">arXiv:2502.18548</a><br>姊妹篇交互研报：<a href="/reports/dapo-clip-higher-entropy-collapse/">DAPO Clip-Higher</a> · <a href="/reports/gspo-sequence-level-importance-sampling/">GSPO 序列级重要性采样</a> · <a href="/reports/tis-train-inference-mismatch/">TIS 训练推理不一致</a> · <a href="/reports/dr-grpo-length-and-difficulty-bias/">Dr.GRPO 归一化偏差</a><br>证据分级：论文一手 &gt; 教材 &gt; 推算 [derived] &gt; 推断 [inferred] · 图内数字可点击下钻 · 点击画布重采一轮</p>
+    <div class="scroll-hint"><span></span>SCROLL</div>
+  </div>

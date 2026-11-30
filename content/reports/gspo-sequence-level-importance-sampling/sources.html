@@ -1,0 +1,20 @@
+<div class="prose">
+    <p class="sec-no">来源与方法</p>
+    <h2>方法、口径与出处</h2>
+    <div class="note-box">
+      <p><b>证据分级。</b>论文一手（GSPO arXiv:2507.18071v2）&gt; 书/教材一手（RLHF Book 第 6 章）&gt; 二手/本地教材（hands-on-modern-rl，已回对论文原文）&gt; 推算与作者判断 [derived，图内单独标注]。</p>
+      <p><b>来源分类，每条带出处。</b><span class="src-cat company">论文一手</span><span class="src-cat industry">书/教材一手</span><span class="src-cat broker">二手/本地教材</span><span class="src-cat kimi">推算/作者判断</span></p>
+      <p><b>口径纪律。</b>ε、专家漂移、clip 比例、benchmark 等数字均出自 GSPO 论文 v2 版；蒙特卡洛与几何平均演示图由可复现的伪随机数实时计算，图内标注「演示实验」；benchmark 曲线方向为定性示意，非原始数据。prose 忠实转写博客正文，对冲措辞（「这是批评角度不是公理」「作者判断」）原样保留。</p>
+      <p><b>更新记录（2026-08-29）。</b>据博客问答回流同步：§4 事实一/事实二补入裁剪带算术的完整推导（σ/√L 方差缩减、667 倍收窄、相对带窄约 15 倍、出界概率演算）；新增 §5「附：裁剪范围 3e-4/4e-4 是怎么定的」（论文未披露选取方法，推断框架 ε ≈ k·σ/√L 与三个耦合）；§8 未决问题第一条随之改写；新增 K17–K19 三个推算锚点。所有推演均标注推算口径，与论文事实分列。</p>
+    </div>
+  </div>
+  <div class="wide xl">
+    <div style="margin-top:26px">
+      <p class="chart-title">锚点登记表 · K1–K19</p>
+      <p class="chart-sub">本报告依赖的每一个关键数字及其出处 · 点击任意行下钻 · K17–K19 为 2026-08-29 新增推算</p>
+    </div>
+    <div id="source-list"></div>
+  </div>
+  <div class="prose">
+    <p class="colophon">交互研报版 · 编译于 2026-08-26 · 更新于 2026-08-29（证据区推导扩写 + 新增 §5 ε 选取）· 配套博客正文：<a href="/posts/gspo-sequence-level-importance-sampling/">/posts/gspo-sequence-level-importance-sampling/</a><br>线上地址：<a href="https://njx-njx.github.io/posts/gspo-sequence-level-importance-sampling/">https://njx-njx.github.io/posts/gspo-sequence-level-importance-sampling/</a><br>论文引用：Group Sequence Policy Optimization · <a href="https://arxiv.org/abs/2507.18071">arXiv:2507.18071v2</a>（2025-07）<br>单文件自包含 · CSS / JS / 字体全内联 · 无外部依赖 · 同系列：<a href="/reports/dapo-clip-higher-entropy-collapse/">DAPO Clip-Higher 交互研报</a></p>
+  </div>

@@ -1,0 +1,22 @@
+<!-- ═══ 封面 · 长度跑道：三条示例回答跑上 0→20,480 的长度标尺，下方是当前处理方式的长度惩罚曲线。
+     三种处理方式轮播（naive 悬崖 / filtering 屏蔽 / soft 缓冲坡），点击画布切换。
+     防重叠：测量文字块实际下缘，图只画在 textBottom 之下（与系列报告同一做法）。 ═══ -->
+
+  <canvas id="cover-canvas"></canvas>
+  <div class="cover-inner">
+    <p class="cover-kicker">RL POST-TRAINING · DAPO §3.4 · OVERLONG REWARD SHAPING</p>
+    <h1 class="cover-title">截断的回答该怎么判</h1>
+    <p class="cover-sub">奖励噪声的两种修法：承认不可判定，或在悬崖前修一段缓冲坡</p>
+    <p class="cover-lede">RL 训练的 rollout 必须有生成长度上限，被截断的回答默认按答错处理——DAPO 论文（arXiv:2503.14476）§3.4 指出，这会把「无法判定」的样本错判成「错」样本，<b>把奖励噪声经组内归一化放大，注入整个训练过程</b>。DAPO 给出两种修法：Overlong Filtering 不承认截断样本是样本，整体屏蔽其 loss；Soft Overlong Punishment 则把长度变成连续可判别的奖励维度——悬崖没有消除，悬崖前修了一段 4,096 token 的线性缓冲坡。</p>
+    <div class="cover-chips">
+      <button class="chip" data-goto="#sec-exec">关键结论</button>
+      <button class="chip" data-goto="#sec-budget">长度预算</button>
+      <button class="chip" data-goto="#sec-noise">噪声算例</button>
+      <button class="chip" data-goto="#sec-filter">方案一 · 屏蔽</button>
+      <button class="chip" data-goto="#sec-soft">方案二 · 缓冲坡</button>
+      <button class="chip" data-goto="#sec-land">全景与取向</button>
+      <button class="chip" data-goto="#sec-judge">判断与未决</button>
+    </div>
+    <p class="cover-anchor">本报告为博客正文配套的交互版 · 正文：<a href="https://njx-njx.github.io/posts/dapo-overlong-reward-shaping/">njx-njx.github.io/posts/dapo-overlong-reward-shaping/</a> · 论文 <a href="https://arxiv.org/abs/2503.14476">arXiv:2503.14476</a><br>姊妹篇交互研报：<a href="/reports/dapo-clip-higher-entropy-collapse/">DAPO Clip-Higher</a> · <a href="/reports/dr-grpo-length-and-difficulty-bias/">Dr.GRPO 长度与难度偏差</a> · <a href="/reports/tis-train-inference-mismatch/">TIS 训练推理不一致</a> · <a href="/reports/gspo-sequence-level-importance-sampling/">GSPO 序列级重要性采样</a><br>证据分级：论文一手 &gt; 本地教材 &gt; 推算/作者判断 [已标注] · 图内数字可点击下钻 · 点击画布切换三种处理方式</p>
+    <div class="scroll-hint"><span></span>SCROLL</div>
+  </div>

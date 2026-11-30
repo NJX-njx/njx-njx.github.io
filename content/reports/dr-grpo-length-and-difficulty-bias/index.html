@@ -1,0 +1,217 @@
+---
+title: 答错就写长一点 · GRPO 归一化偏差（Dr.GRPO）交互研报
+description: R1-Zero 的「长度与奖励齐涨」被当成推理涌现的标志性曲线，Dr.GRPO 论文指出其中一半涨幅可能是优化器自己的偏好：1/|y| 让模型答错时倾向写长，逐题
+  std 让极端难度的题拿走更多权重。两个归一化项、两种偏差的机制拆解，外加一个藏在 masked_mean 里的实现层偏差。
+---
+
+<!-- ═══ §0 关键结论 ═══ -->
+<section id="sec-exec" class="band" data-win="exec">
+  <div class="prose">
+    <p class="sec-no">§0 · 关键结论</p>
+    <h2>平台期还在上涨的长度，可能不是推理在涌现，而是优化器在推</h2>
+    <p class="dek">R1-Zero 式训练的标志性曲线——回答长度与奖励同步上涨——被社区讲成了「长 CoT 通过 RL 不断形成」的故事。Dr.GRPO 论文逐一定位后给出更朴素的结论：在奖励已停止上涨的平台期，<b>优化器仍在持续推动模型生成更长的回答</b>，动机就写在 GRPO 目标函数的两个归一化项里<button class="src" data-k="K1">◆</button>。</p>
+    <p>两个归一化项、两种各自独立的偏差：<b>1/|y|</b> 让一条回答内部的所有 token 平分梯度——答错（Â=−1）时，1000 token 的回答每个 token 只被惩罚 0.001，是 100 token 回答（0.01）的十分之一，<b>答错写长更安全</b><button class="src" data-k="K2">◆</button>；<b>逐题 std</b> 让每道题有自己的除数——8 条全对的题 std≈0.35、权重放大约 2.9 倍，四对四错的题 std≈0.52、放大 1.9 倍，<b>越极端的题拿走越多更新预算</b><button class="src" data-k="K3">◆</button>。第三层偏差不在公式里：trl/verl 的 masked_mean 用 response 实际长度当除数，把 PPO 公式（2）里本不存在的平均加了进去<button class="src" data-k="K5">◆</button>。</p>
+  </div>
+  <div class="wide xl"><div id="metric-strip" class="chart-frame"></div></div>
+  <div class="prose">
+    <p>修正方法简单到不像论文：把两项归一化都去掉，advantage 只减组内均值，目标函数恢复为 PPO 目标；实现上把 masked_mean 的除数换成全局常数 MAX_TOKENS——<b>一行</b><button class="src" data-k="K7">◆</button>。效果同样直接：GRPO 在平台期后继续攀爬的长度曲线被压住，错误回答显著变短，7B 极简配方在 AIME 2024 拿到 43.3%<button class="src" data-k="K9">◆</button><button class="src" data-k="K11">◆</button>。</p>
+    <p>报告按论证链展开：§1 拆 1/|y| 如何把惩罚摊稀（长度偏差），§2 拆逐题 std 如何把权重交给极端题（难度偏差），§3 看 masked_mean 里的实现层偏差，§4 是 Dr.GRPO 的修正、三点理论依据与三层实验，§5 是一次教材勘误和与 DAPO / GSPO / dynamic sampling 的分工，§6 给出三个判断与三条未决问题。</p>
+    <blockquote class="quote-card">
+      <p class="q-text">答对必须简洁，答错不妨冗长——这不是数学错误，而是目标函数写进每个更新步骤里的内容。</p>
+      <p class="q-who">— <b>本报告 · 机制小结</b></p>
+      <div class="q-why"><span class="q-lab">语境</span>每个 token 实际拿到的梯度权重是 Â/|y|：答对时短回答被器重，答错时长回答更安全。
+        <span class="q-lab why">为何重要</span>奖励进入平台期后，上半部分（答对）的提升空间用尽，下半部分（答错写长）仍在推动长度——曲线因此继续爬。</div>
+    </blockquote>
+  </div>
+</section>
+
+<!-- ═══ §1 偏差一 · 长度 ═══ -->
+<section id="sec-length" class="band" data-win="length">
+  <div class="prose">
+    <p class="sec-no">§1 · 偏差一 · 1/|y|</p>
+    <h2>按 token 平均，会把惩罚变稀</h2>
+    <p class="dek">GRPO 目标函数（论文公式 3）里有一个不显眼的分母：一条回答内部，先对所有 token 的梯度项取平均，再把 G 条回答加起来。每个 token 实际拿到的梯度权重是 Â/|y|<button class="src" data-k="K1">◆</button>。点击公式的三个组成部件，逐个查看：</p>
+  </div>
+  <div class="wide">
+    <div id="formula-dissect">
+      <p class="formula-xl">
+        <b>J</b><sub>GRPO</sub>
+        <span class="f-eq">=</span>
+        <span class="f-part" data-part="exp">𝔼</span>
+        <span class="f-eq">[</span>
+        <span class="f-part" data-part="group">1/G · Σ<sub>i=1..G</sub></span>
+        <span class="f-part f-hl-len" data-part="token">1/|y<sub>i</sub>| · Σ<sub>t=1..|y<sub>i</sub>|</sub></span>
+        <span class="f-part" data-part="clip">min( w<sub>i,t</sub>·Â<sub>i</sub> , clip(w<sub>i,t</sub>,1−ε,1+ε)·Â<sub>i</sub> )</span>
+        <span class="f-eq">]</span>
+      </p>
+      <div class="f-explain">
+        <p class="fe-k" id="fe-kick">FORMULA ANATOMY · 论文公式（3）· GRPO 目标</p>
+        <p class="fe-t" id="fe-title">点击公式上方的部件</p>
+        <p class="fe-d" id="fe-desc">四个部件对应「期望 / 组内回答如何汇总 / 一条回答内部如何平均 / PPO 的 min-clip 项」。高亮部件是长度偏差的唯一入口：1/|y_i| 让一条回答内部的所有 token 平分这条回答的 advantage。</p>
+      </div>
+    </div>
+  </div>
+  <div class="prose">
+    <p>算一笔具体的账：同一道题采出两条回答，一条 100 token、一条 1000 token，advantage 的绝对值都是 1、方向相反。答对（Â=+1）时，短回答每个 token 被强化 1/100=0.01，长回答只有 1/1000=0.001——<b>正确回答里，越短越被器重</b>；答错（Â=−1）时，短回答每个 token 被惩罚 0.01，长回答只被惩罚 0.001——<b>错误回答里，越长越不受惩罚，相差十倍</b><button class="src" data-k="K2">◆</button>。下面这张图中，拖动滑杆改变回答长度，看每 token 权重如何沿 1/|y| 双曲线摊薄：</p>
+  </div>
+  <div class="wide xl"><div id="dilution-chart" class="chart-frame"></div></div>
+  <div class="prose">
+    <p>这不是数学错误造成的异常，而是目标函数写进每个更新步骤里的内容：答对必须简洁，答错不妨冗长。训练后期奖励进入平台期，模型在「答对」上的提升空间已经用尽，「答错写长」这一项仍在推动模型生成更长的回答——<b>尤其是错误回答继续变长</b>。论文 Fig.5 Plot 2 清楚地展示了这一阶段：GRPO 的长度曲线在奖励进入平台期后继续上升<button class="src" data-k="K9">◆</button>。</p>
+    <div class="note-box">
+      <p><b>机制要点。</b>1/|y| 的作用域是「一条回答内部」——它不改变两条回答之间的相对权重（每条回答的 advantage 仍是 Â），只改变同一条回答内部每个 token 分到多少。所以它的后果是长度分布的系统性偏移，而不是难度之间的权重错配；后者是 §2 的故事。两个偏差各自独立，整改选型依赖这个区分（§5 勘误）。</p>
+    </div>
+  </div>
+</section>
+
+<!-- ═══ §2 偏差二 · 难度 ═══ -->
+<section id="sec-diff" class="band" data-win="diff">
+  <div class="prose">
+    <p class="sec-no">§2 · 偏差二 · 逐题 std</p>
+    <h2>除以 std，极端难度的题拿走更多权重</h2>
+    <p class="dek">第二个归一化项在 advantage 里。除以组内奖励标准差，本意是统一量纲——这是 RL 的常规 trick；但经典 RL 在<b>整个 batch</b> 上算 std（所有样本共享一个除数），GRPO 是<b>每道题单独算</b>——除数不同，权重就不同<button class="src" data-k="K4">◆</button>。</p>
+  </div>
+  <div class="prose"><p class="formula">Â<sub>i</sub> = ( R<sub>i</sub> − mean{ R<sub>j</sub> }<sub>j=1..G</sub> ) <span class="f-hl">/ std{ R<sub>j</sub> }<sub>j=1..G</sub></span></p></div>
+  <div class="prose">
+    <p>再算一笔具体账：题 1 采 8 条全对，std≈0.35，advantage 按 z-score 的尺度放大约 2.9 倍；题 2 采 8 条四对四错，std≈0.52，放大约 1.9 倍<button class="src" data-k="K3">◆</button>。放大的倍数就是 1/std——越极端的题目（全对的送分题、全错的死题）std 越小，除完之后的权重越大。模型会把最多的更新预算花在<b>已经全对的题</b>和<b>完全不会的题</b>上，而「部分对部分错、正好处于学习价值区间」的题权重最小。这就是论文说的<b>难度偏差（difficulty bias）</b>：</p>
+  </div>
+  <div class="wide xl"><div id="diff-chart" class="chart-frame"></div></div>
+  <div class="prose">
+    <p>需要说明边界：std 归一化并不是只有坏处——它在小方差场景下放大信号的设计初衷，是让模型也能从全对的题里学到东西。论文的批评在于<b>逐题归一化</b>造成的权重不等，不是归一化本身<button class="src" data-k="K4">◆</button>。与之对照，batch 级归一化让所有题共享同一个除数：不同难度之间的相对权重保持为 1，不存在「极端题被放大」的通道——图中虚线即这条对照线。</p>
+    <blockquote class="quote-card">
+      <p class="q-text">全对的送分题和全错的死题 std 最小，除完权重最大；正好处于学习价值区间的题，权重最小。</p>
+      <p class="q-who">— <b>DR.GRPO 论文 · 难度偏差</b>，arXiv:2503.20783</p>
+      <div class="q-why"><span class="q-lab">语境</span>每道题有自己的除数：std≈0.35 → 放大 2.9 倍，std≈0.52 → 放大 1.9 倍。
+        <span class="q-lab why">为何重要</span>更新预算被系统性地分配给「已经会的」和「完全不会的」，而不是「正要学会的」。</div>
+    </blockquote>
+  </div>
+</section>
+
+<!-- ═══ §3 偏差三 · 实现层 ═══ -->
+<section id="sec-impl" class="band" data-win="impl">
+  <div class="prose">
+    <p class="sec-no">§3 · 偏差三 · 实现层</p>
+    <h2>公式里没有长度偏差，实现却把它加上了</h2>
+    <p class="dek">第三个发现对工程师更有冲击力。PPO 的目标公式（论文公式 2）是对 response 的 token <b>求和</b>，没有除以长度的步骤。但论文检查主流开源实现后发现：trl、verl 等框架的 loss 里都有一句 masked_mean——用 response 的实际 token 数当除数算平均<button class="src" data-k="K5">◆</button>。</p>
+  </div>
+  <div class="wide">
+    <div class="code-compare">
+      <div class="cc-row" data-k="K5">
+        <p class="cc-tag">PPO · 论文公式（2）</p>
+        <pre><code>L = Σ_t min(w_t·Â, clip(w_t,1−ε,1+ε)·Â)   <span class="cc-c"># 对 token 求和：不除长度</span></code></pre>
+        <p class="cc-v ok">无长度偏差 —— 公式本身不做平均</p>
+      </div>
+      <div class="cc-row" data-k="K5">
+        <p class="cc-tag">trl / verl · 实现</p>
+        <pre><code>loss = (loss * mask).sum(dim) / mask.sum(dim)   <span class="cc-c"># masked_mean：除数 = 每条回答的实际长度（变量）</span></code></pre>
+        <p class="cc-v bad">实现层偏差 —— 公式没有的，实现加上了</p>
+      </div>
+      <div class="cc-row" data-k="K7">
+        <p class="cc-tag">Dr.GRPO · 修正（一行）</p>
+        <pre><code>loss = (loss * mask).sum(dim) / MAX_TOKENS   <span class="cc-c"># 除数换成全局常数</span></code></pre>
+        <p class="cc-v ok">除数从变量换回常数 —— 与公式重新对齐</p>
+      </div>
+    </div>
+  </div>
+  <div class="prose">
+    <p>为什么会出现这种情况？论文的推测源于历史实践：预训练阶段所有数据打包成定长 context，<code>loss.mean(-1)</code> 按 context 长度平均既方便数值又稳定——那是<b>常数除法</b>，没有引入偏差；这套写法延伸到 RL 阶段后，除数悄悄从「定长 context」变成「每条回答的实际长度」——<b>从常数变变量</b>，效果也随之改变<button class="src" data-k="K6">◆</button>。</p>
+    <p>公式作者和框架作者可能做的是同一套测试，却得到两套梯度。这类「公式与实现不一致」的问题比论文层面的偏差更隐蔽：<b>读十遍论文都发现不了，只有读代码才看见</b>。下表把本报告涉及的全部除法做一次审计——共同模式一目了然：</p>
+  </div>
+  <div class="wide xl"><div id="audit-chart" class="chart-frame"></div></div>
+</section>
+
+<!-- ═══ §4 修正与实验 ═══ -->
+<section id="sec-fix" class="band" data-win="fix">
+  <div class="prose">
+    <p class="sec-no">§4 · Dr.GRPO 的修正与依据</p>
+    <h2>把两个归一化项都去掉，目标函数恢复为 PPO</h2>
+    <p class="dek">修正方法很简单：advantage 只减组内均值。论文 Appendix A 给出三点理论依据<button class="src" data-k="K8">◆</button>——点击卡片查看：</p>
+  </div>
+  <div class="prose"><p class="formula">Ã<sub>i</sub> = R<sub>i</sub> − mean{ R<sub>j</sub> }<sub>j=1..G</sub> <span class="f-ok">（去掉 1/|y| 与 std）</span></p></div>
+  <div class="prose">
+    <div class="term-mag" id="theory-mag">
+      <article class="term" tabindex="0">
+        <h3 class="t-abbr">依据一</h3>
+        <p class="t-full">恢复 PPO 目标</p>
+        <p class="t-gist">去掉两项后，目标函数恢复为 PPO 目标（公式 2）。</p>
+        <div class="t-more"><p>advantage 就是无 baseline 的 Monte Carlo return 加无偏 baseline——GRPO 相对 PPO 多出来的两个变量除数被移除，公式与实现重新对齐。</p></div>
+        <p class="t-hint">Hover for the full story</p>
+      </article>
+      <article class="term" tabindex="0">
+        <h3 class="t-abbr">依据二</h3>
+        <p class="t-full">减均值不引入偏差</p>
+        <p class="t-gist">baseline 对梯度的期望贡献恒等于零——策略梯度的标准结论。</p>
+        <div class="t-more"><p>E[b·∇logπ]=0 对任何不依赖当前动作的 baseline 成立：减组内均值只压方差，不改变梯度的期望。Dr.GRPO 的修正在这一点上是无偏的。</p></div>
+        <p class="t-hint">Hover for the full story</p>
+      </article>
+      <article class="term" tabindex="0">
+        <h3 class="t-abbr">依据三</h3>
+        <p class="t-full">≈ RLOO 差一个常数</p>
+        <p class="t-gist">与 Leave-One-Out 只差常数因子 G/(G−1)，可纳入学习率。</p>
+        <div class="t-more"><p>RLOO 的 baseline 把被评估的那条回答自己剔除；Dr.GRPO 的组内均值含己。两者方向一致，只差 G/(G−1) 的尺度——这个因子不影响训练动力学。</p></div>
+        <p class="t-hint">Hover for the full story</p>
+      </article>
+    </div>
+    <p>实验在 Oat 框架、Qwen2.5-1.5B 上做对照，结果分三层：<b>训练动力学</b>——GRPO 和 Dr.GRPO 前期都出现 R1-Zero 式的奖励、长度一起上涨，但 GRPO 在奖励平台期后长度继续攀爬，Dr.GRPO 的长度稳定下来（Fig.5 Plot 1&amp;2）；<b>行为层面</b>——Dr.GRPO 在 benchmark 上错误回答的长度显著缩短，同时缓解了过度思考（Fig.5 Plot 4）；<b>可复现性</b>——Llama-3.2-3B 数学预训练后同样出现 double-increase，Dr.GRPO 同样抑制（Fig.7）<button class="src" data-k="K9">◆</button><button class="src" data-k="K10">◆</button>。下图为按论文结论做的<b>示意重建</b>（非逐点实测）<button class="src" data-k="K17">◆</button>：</p>
+  </div>
+  <div class="wide xl"><div id="dynamics-chart" class="chart-frame"></div></div>
+  <div class="prose">
+    <p>最能说明「方法极其简单」的是最后一组数字：Qwen2.5-Math-7B 用 MATH level 3–5 的训练集、Qwen-Math 模板，在 8 张 A100 上训练 27 小时，AIME 2024 达到 <b>43.3%</b>——当年 7B 的 SOTA<button class="src" data-k="K11">◆</button>。</p>
+  </div>
+  <div class="wide"><div id="setup-chart" class="chart-frame"></div></div>
+</section>
+
+<!-- ═══ §5 勘误与分工 ═══ -->
+<section id="sec-div" class="band" data-win="div">
+  <div class="prose">
+    <p class="sec-no">§5 · 一次教材勘误，以及分工</p>
+    <h2>两个偏差各自独立——整改方案的选择依赖这个区分</h2>
+    <p class="dek">本地教材 hands-on-modern-rl 的 16.4 节也讲到这组偏差，但表述值得修正：它把「std 趋近于零时优势被放大」标成了长度偏差，并把长度膨胀归因于「除以 std 鼓励模型增加组内方差」<button class="src" data-k="K12">◆</button>。</p>
+    <div class="note-box">
+      <p><b>勘误两层错位。</b>对照论文原文：std 造成的是<b>难度偏差</b>（不同题之间的权重不等），不是长度偏差；长度偏差的直接来源是 1/|y|，与 std 无关，作用在回答内部每个 token 的权重上。两项归一化、两种偏差各自独立存在——勘误的价值在于：<b>去掉 std 解决不了长度问题</b>，反之亦然。</p>
+    </div>
+    <p>本周已发的几篇文章，恰好分别从三个层面回应了这件事：DAPO 的 token-mean 把损失粒度改成 batch 级统一平均，形式上消除长度偏差——但 advantage 保留 z-score（含 std），<b>只解决了一半</b><button class="src" data-k="K13">◆</button>；GSPO 在序列级使用一个比率，不存在「每个 token 除以 |y|」的平均操作，<b>从结构上绕开</b><button class="src" data-k="K14">◆</button>；Dr.GRPO 不改目标函数结构，只从归一化项中去掉两个变量除数。逐格点击下钻：</p>
+  </div>
+  <div class="wide xl"><div id="division-chart" class="chart-frame"></div></div>
+  <div class="prose">
+    <p>还有一对分工容易被混成替代：<b>Dr.GRPO 和 dynamic sampling 解决的是不同问题</b>。去掉 std 归一化修正的是权重<b>失真</b>（不该被放大的样本得到了过大的权重）；DAPO 的 dynamic sampling（std=0 的题直接丢弃重采）处理的是<b>没有梯度信号</b>（全对/全错时，减均值后 advantage 照样是 0，什么也没学到）。注意：去掉 std 后，零信号的题还是零信号——Dr.GRPO 没有为这类题带来任何梯度。一个保证样本内的相对权重正确，一个保证样本整体有可学习的信号，实际训练系统里需要同时配置<button class="src" data-k="K16">◆</button>。</p>
+  </div>
+</section>
+
+<!-- ═══ §6 判断与未决 ═══ -->
+<section id="sec-judge" class="band" data-win="judge">
+  <div class="prose">
+    <p class="sec-no">§6 · 三个判断与未决问题</p>
+    <h2>先排除优化器的虚假信号，再区分失真与零信号，审计从除数下手</h2>
+    <p class="dek">三条判断是博客作者基于全部证据给出的操作结论；未决问题是证据本身留下的三个缺口。</p>
+    <div class="term-mag">
+      <article class="term" tabindex="0">
+        <h3 class="t-abbr">判断一</h3>
+        <p class="t-full">RL 曲线先做排除法</p>
+        <p class="t-gist">「长度持续上涨」既被引为 RL 生效的证据，又被当成要干预的异常——先逐项排除优化器偏差与评估口径假象。</p>
+        <div class="t-more"><p>论文还观察到另一类要排除的因素：使用 template 的 Qwen2.5-Math 模型在 RL 前的能力会先被 template 破坏、再被 RL 重建（§3.3）——一部分「RL 增益」其实是原本就存在的能力。分析 RL 曲线前，先排除优化器引入的偏差和评估口径造成的假象。</p></div>
+        <p class="t-hint">Hover for the full story</p>
+      </article>
+      <article class="term" tabindex="0">
+        <h3 class="t-abbr">判断二</h3>
+        <p class="t-full">失真 ≠ 零信号</p>
+        <p class="t-gist">Dr.GRPO 修权重失真，dynamic sampling 治零信号——不构成替代关系，需要同时配置。</p>
+        <div class="t-more"><p>去掉 std 后，全对/全错的题 advantage 照样是 0：Dr.GRPO 没有为零信号题带来任何梯度；dynamic sampling 也不修正非极端题之间的相对权重。两者一个保证样本内相对权重正确，一个保证样本整体有可学习信号。</p></div>
+        <p class="t-hint">Hover for the full story</p>
+      </article>
+      <article class="term" tabindex="0">
+        <h3 class="t-abbr">判断三</h3>
+        <p class="t-full">除数审计</p>
+        <p class="t-gist">查归一化，先查「除的是变量还是常数」——成本最低的审美审计。</p>
+        <div class="t-more"><p>三项偏差的共同模式：表面是常规归一化，分母却不是常数——1/|y| 的除数是每条回答的长度，std 的除数是每道题的组内波动，masked_mean 的除数是当前 batch 的掩码和。查训练代码里的每个 mean/divide，问一句「这个除数会不会随样本变化」。</p></div>
+        <p class="t-hint">Hover for the full story</p>
+      </article>
+    </div>
+    <h3 class="sub-h">未决问题</h3>
+    <ul class="laws">
+      <li><b>一 ·</b>Dr.GRPO 去掉 std 后，「极端难度题目」的权重变化对超长训练（数万步）的影响——论文的 1.5B/7B 实验时间窗口较短。</li>
+      <li><b>二 ·</b>token-mean（DAPO）与去掉变量除数（Dr.GRPO）在同一训练栈叠加时的有效学习率换算，缺少公开的统一口径。</li>
+      <li><b>三 ·</b>对「预训练打包阶段的 loss.mean(-1) 习惯还有多少残留在 RL 框架」的系统性检查，目前只有论文对 trl/verl 的抽查。</li>
+    </ul>
+    <p class="rail-note">右栏仪表盘随章节切换：两个归一化项状态、除数审计读数与本章关键数字；全部可点击下钻。</p>
+  </div>
+</section>

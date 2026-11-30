@@ -1,0 +1,1316 @@
+<script>
+// 数据层 · 全部数字编译自 blog《7 轮交互失败了该怪谁》(content/posts/turn-level-reward-credit-assignment.md)
+// 宁缺勿编：blog 未给的数字不进表。
+window.RPT = {
+  // 封面叙事轨迹：5 轮交互，环境只回一个数 reward=0
+  coverTrajectory: {
+    reward: 0,
+    turns: [
+      { n: 1, act: "SEARCH",  zh: "搜索",   desc: "命中关键证据",     ok: 1,   prm: 0.62, tokens: 11, envTokens: 6 },
+      { n: 2, act: "REWRITE", zh: "改写查询", desc: "跑偏，带回无关内容", ok: -1,  prm: -0.45, tokens: 7, envTokens: 9 },
+      { n: 3, act: "RECOVER", zh: "纠错",   desc: "找回一半",         ok: 0.5, prm: 0.18, tokens: 9, envTokens: 4 },
+      { n: 4, act: "CALC",    zh: "计算",   desc: "计算出错",         ok: -1,  prm: -0.31, tokens: 8, envTokens: 0 },
+      { n: 5, act: "ANSWER",  zh: "作答",   desc: "给出错误答案",     ok: -1,  prm: -0.50, tokens: 6, envTokens: 0 },
+    ],
+    // ORM 两种失败口径：零信号（0×γ=0）/ 连坐（失败给 −1，正确步也被罚）
+    orm: { zero: 0.0, blame: -0.857 },
+  },
+
+  // Mini Agent Loop 对照实验：任务 = 查地球半径 → 算赤道周长 → 验证 → 作答；只有第 2 步错（π 取成 3）
+  miniLoop: {
+    steps: [
+      { n: 1, name: "查地球半径", correct: true },
+      { n: 2, name: "算赤道周长（π 取 3）", correct: false },
+      { n: 3, name: "验证", correct: true },
+      { n: 4, name: "作答", correct: false },
+    ],
+    ormZero:  [0.000, 0.000, 0.000, 0.000],   // ORM 失败 → 全员 0（0 × γ = 0，零信号反向传播）
+    ormBlame: [-0.857, -0.857, -0.857, -0.857], // 若失败改判 −1：正确第 1 步也拿 −0.857
+    prm:      [0.656, 0.376, 0.170, -0.500],   // PRM 逐步独立评分
+    gap: 19,        // PRM 区分度是 ORM 的 19 倍
+    successDeltaPp: 30, // 同等步数下 PRM 任务成功率高约 30 个百分点
+  },
+
+  // IGPO 示例：第 t 轮交互后模型对 ground-truth 答案的 log-prob 增量
+  igpo: {
+    good: { before: -4.0, after: -1.5, r: 2.5 },   // 更确信 → r^IG = +2.5
+    bad:  { before: -2.0, after: -3.2, r: -1.2 },   // 被带偏 → 记负
+  },
+
+  // turn-level 反向折扣：7 轮交互只有最后一轮有 reward 1.0，从最终结果往回推
+  discount: {
+    turns: 7,
+    reward: 1.0,
+    gammaDefault: 0.9,
+    seqAt09: [0.531, 0.590, 0.656, 0.729, 0.810, 0.900, 1.000],
+  },
+
+  // GSPO-token：同一 turn 的所有 token 共享同一个 A_{i,t} → 精确 turn 级归因
+  gspoToken: {
+    turns: [
+      { t: 1, tokens: 4, A: 0.656 },
+      { t: 2, tokens: 3, A: -0.500 },
+      { t: 3, tokens: 5, A: 0.170 },
+    ],
+  },
+
+  // 轮数分档（判断一）
+  tiers: [
+    { range: "3–5 轮",   rec: "纯 ORM / GRPO 就够", note: "episode 短，稀疏性不致命" },
+    { range: "5–15 轮",  rec: "里程碑奖励，或 SALT / GiGPO 这类无标注方法", note: "稀疏性开始咬人" },
+    { range: "15 轮以上", rec: "PRM 或 progress reward + 树搜索", note: "reward 密度撑不起学习" },
+  ],
+
+  // agentic reward 四类（判断三）
+  rewardKinds: [
+    { k: "Outcome", zh: "最终对不对" },
+    { k: "Format",  zh: "动作能否被解析执行" },
+    { k: "Cost",    zh: "轮数、API 花费" },
+    { k: "Process", zh: "步骤是否推进任务" },
+  ],
+};
+
+</script>
+<script>
+// 出处登记 · K 锚点表（渲染进 Sources 一节；图内下钻引用同一批键）
+// 分级：论文一手 / 教材 / 教材转引 / 推断
+window.SRC = {
+  k1: {
+    grade: "教材",
+    fact: "Mini Agent Loop 对照实验全部读数：ORM 失败全员 credit 0.000（0×γ=0，零信号反向传播）；失败改判 −1 时正确第 1 步拿 −0.857 惩罚；PRM 逐步评分 0.656 / 0.376 / 0.170 / −0.500；PRM 区分度为 ORM 的 19 倍；同等步数下 PRM 任务成功率高约 30 个百分点。任务构造：查地球半径 → 算赤道周长 → 验证 → 作答，坏轨迹只有第 2 步错（π 取成 3）。",
+    cite: "本地教材 hands-on-modern-rl §22.3 轨迹信用分配（blog《turn-level-reward-credit-assignment》2026-08-31 转述）",
+  },
+  k2: {
+    grade: "教材",
+    fact: "三层信号分层：trajectory reward R(τ) → step advantage A(i,t) → token gradient Δθ = A·Σ∇log π；turn 级 reward 进 GRPO 的落点在第 2 层。轮数分档建议（3–5 轮纯 ORM / 5–15 轮里程碑或 SALT·GiGPO / 15 轮以上 PRM 或 progress reward + 树搜索）。agentic reward 四类（Outcome / Format / Cost / Process）。",
+    cite: "本地教材 hands-on-modern-rl §22.2–22.3（blog 2026-08-31 转述）",
+  },
+  k3: {
+    grade: "论文一手",
+    fact: "多轮轨迹的 POMDP 形式化：完整状态 z_t = [s_0, c, x_{1:t}]，s_0 为隐藏初始环境状态，c 为任务上下文，x_{1:t} 为全部 token 历史（模型生成 + 环境返回），模型只观测文本部分。",
+    cite: "AppWorld: Executable Code Actions Elicit Better LLM Agents, arXiv:2404.14394",
+  },
+  k4: {
+    grade: "论文一手",
+    fact: "GSPO-token 变体公式 s_{i,t}(θ) = sg[s_i(θ)]·π_θ(y_{i,t}|x,y_{i,<t}) / sg[π_θ(y_{i,t}|x,y_{i,<t})]：数值上恒等于序列级比率 s_i，目标、裁剪条件、理论梯度与 GSPO 完全等价；梯度表达式中出现逐 token 可定制的 advantage 位。",
+    cite: "GSPO 论文 §4.3, arXiv:2507.18071",
+  },
+  k5: {
+    grade: "论文一手",
+    fact: "ORM（outcome reward model，只看最终结果）与 PRM（process reward model，逐步独立评分）的原始框架。",
+    cite: "Lightman et al., Let's Verify Step by Step, arXiv:2305.20050 (2023)",
+  },
+  k6: {
+    grade: "教材",
+    fact: "turn-level 反向折扣数列：7 轮交互只有最后一轮有 reward 1.0、γ=0.9 时各轮分到 [0.531, 0.590, 0.656, 0.729, 0.810, 0.900, 1.000]，越早的步骤折扣越大。教材同时注明：γ 取 0.9 来自传统 RL 惯例而非系统性消融。",
+    cite: "本地教材 hands-on-modern-rl §22.3（blog 2026-08-31 转述）",
+  },
+  k7: {
+    grade: "教材转引",
+    fact: "中间路线论文索引：SALT [2510.20022]、GiGPO/HGPO [2604.18401]、SPA-RL [2505.20732]、IGPO [2504.05678]、Turn-PPO [2512.17008]、StepPO [2604.18401]。arXiv 编号均转引自教材，未逐一核对一手全文；其中 GiGPO 的同 state 比较、HGPO 的 k-step 分层、SPA-RL 的贡献和还原、IGPO 的 log-prob 增量（+2.5 / −1.2 示例）、Turn-PPO 的 turn 级 advantage 低方差论点同此级别。",
+    cite: "blog 参考来源节，2026-08-31（转引自本地教材）",
+  },
+  k8: {
+    grade: "教材转引",
+    fact: "SearchR1 的 action mask 实现：<think> 与 <search> 内容参与训练，检索器返回的 <information> 段整体 mask；若让环境 token 参与梯度，等于逼模型学习预测搜索引擎返回什么网页，策略梯度被污染。",
+    cite: "blog 2026-08-31（教材转引）",
+  },
+  k9: {
+    grade: "推断",
+    fact: "封面叙事轨迹（5 轮：第 1 轮搜索命中 ✓、第 2 轮改写跑偏 ✗、第 3 轮纠错找回一半、第 4 轮计算出错、第 5 轮答错）与 PRM 各轮分值（0.62 / −0.45 / 0.18 / −0.31 / −0.50）为示意读数，用于展示归因着色差异；定性事实（第 1 轮对、第 2 轮错、第 3 轮半对、第 4 轮计算错、第 5 轮答错）出自 blog 开篇。",
+    cite: "blog 2026-08-31 开篇叙事（分值为渲染示意）",
+  },
+  k10: {
+    grade: "推断",
+    fact: "GSPO-token × turn 级 A(i,t) 的组合在多轮 agentic 任务上无公开消融（论文层面空白）；turn-level discounting 的 γ 在多轮 LLM 训练中没有系统性扫描；四类 reward 在归因层的配比与隔离缺公开对照实验。",
+    cite: "blog 未决问题节，2026-08-31",
+  },
+};
+
+</script>
+<script>
+// 通用工具
+window.U = (() => {
+  const TAU = Math.PI * 2;
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const smooth = t => t * t * (3 - 2 * t);
+  const ease = (cur, tgt, dt, dur) => cur + (tgt - cur) * (1 - Math.exp(-dt / dur));
+
+  function makeRng(seed) {
+    let s = seed >>> 0;
+    return () => {
+      s += 0x6d2b79f5; let t = s;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  // Professional palette — white surface, deep-navy ink, electric-blue accent.
+  // NOTE key semantics: `red` is the LEGACY ACCENT SLOT (now electric blue) so existing
+  // accent usages recolor automatically; true negatives (declines/crashes/missing)
+  // must use PAL.neg — audited per chart.
+  const PAL = {
+    paper: RC("--paper"), hi: RC("--paper-hi"), ink: RC("--ink"), inkMd: RC("--ink-md"), inkLo: RC("--ink-lo"),
+    line: RC("--line"), lineLo: RC("--line-lo"), red: RD("#2251ff"), redHi: RD("#1233b8"),
+    blue: RD("#7a45c9"), copper: RD("#b07a10"), green: RD("#008a6d"), gold: RD("#b07a10"),
+    neg: RD("#c22f4e"), accent: RD("#2251ff"), navy: RC("--ink"),
+  };
+  const SERIES = [PAL.red, PAL.blue, PAL.copper, PAL.green];
+
+  // HiDPI canvas 尺寸绑定
+  function bindCanvas(canvas) {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const fit = () => {
+      const r = canvas.getBoundingClientRect();
+      canvas.width = Math.round(r.width * dpr);
+      canvas.height = Math.round(r.height * dpr);
+      const ctx = canvas.getContext("2d");
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      return { w: r.width, h: r.height, cx: r.width / 2, cy: r.height / 2 };
+    };
+    return { fit, ctx: canvas.getContext("2d") };
+  }
+
+  // 3D 投影
+  function project(pt, view, cam = {}) {
+    const yaw = cam.yaw ?? 0, pitch = cam.pitch ?? 0;
+    const scale = cam.scale ?? Math.min(view.w, view.h) * 0.24;
+    const dist = cam.distance ?? 3.8;
+    const cy = Math.cos(yaw), sy = Math.sin(yaw);
+    const cp = Math.cos(pitch), sp = Math.sin(pitch);
+    let x = pt.x * cy - pt.z * sy;
+    let z = pt.x * sy + pt.z * cy;
+    let y = pt.y * cp - z * sp;
+    z = pt.y * sp + z * cp;
+    const p = dist / (dist + z);
+    return { x: (cam.ox ?? view.cx) + x * scale * p, y: (cam.oy ?? view.cy) + y * scale * p, z, p };
+  }
+
+  // 点阵晕染场（色彩可调）
+  function dotField(ctx, x0, y0, w, h, opt = {}) {
+    const gap = opt.gap ?? 12;
+    const color = opt.color ?? PAL.red;
+    const density = opt.density ?? ((x, y) => 1 - y); // 0..1
+    ctx.save(); ctx.fillStyle = color;
+    for (let y = y0; y < y0 + h; y += gap) {
+      const off = (Math.round((y - y0) / gap) % 2) ? gap / 2 : 0;
+      for (let x = x0; x < x0 + w; x += gap) {
+        const u = (x - x0 + off) / w, v = (y - y0) / h;
+        const d = clamp(density(u, v), 0, 1);
+        if (d < 0.03) continue;
+        ctx.globalAlpha = clamp(0.05 + d * 0.5, 0, 0.62);
+        const r = 0.6 + d * gap * 0.26;
+        ctx.beginPath(); ctx.arc(x + off, y, r, 0, TAU); ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+
+  // ── 数字滚动（count-up，ease-out cubic；html:true 时按 innerHTML 写入）──
+  function countUp(el, { from = 0, to = 1, dur = 1100, html = false, fmt = v => Math.round(v).toLocaleString("en-US") } = {}) {
+    let raf = 0, t0 = null;
+    const tick = ts => {
+      if (t0 == null) t0 = ts;
+      const t = clamp((ts - t0) / dur, 0, 1);
+      const e = 1 - Math.pow(1 - t, 3);
+      if (html) el.innerHTML = fmt(lerp(from, to, e));
+      else el.textContent = fmt(lerp(from, to, e));
+      if (t < 1) raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }
+
+  const fmt = {
+    b: v => v == null ? "—" : "$" + (v >= 100 ? v.toFixed(0) : v.toFixed(1)) + "B",
+    pct: v => (v > 0 ? "+" : "") + v.toFixed(v % 1 ? 1 : 0) + "%",
+    n: v => v.toLocaleString("en-US"),
+  };
+
+  // ── 下钻数据卡 ──
+  const drill = document.getElementById("drill-card");
+  let drillOpen = false;
+  function showDrill({ title, value, delta, sub, source, x, y }) {
+    drill.innerHTML = `<button class="d-close">✕</button>
+      <div class="d-title">${title}</div>
+      <div class="d-val">${value}${delta != null ? ` <span class="${delta >= 0 ? "pos" : "neg"}" style="font-size:15px">${fmt.pct(delta)}</span>` : ""}</div>
+      ${sub ? `<div class="d-sub">${sub}</div>` : ""}
+      ${source ? `<div class="d-src">Source · ${source}</div>` : ""}`;
+    drill.hidden = false; drillOpen = true;
+    const r = drill.getBoundingClientRect();
+    let left = clamp(x + 14, 8, window.innerWidth - r.width - 8);
+    let top = clamp(y - r.height - 14, 8, window.innerHeight - r.height - 8);
+    if (y - r.height - 14 < 8) top = clamp(y + 18, 8, window.innerHeight - r.height - 8);
+    drill.style.left = left + "px"; drill.style.top = top + "px";
+    drill.querySelector(".d-close").onclick = hideDrill;
+  }
+  function hideDrill() { drill.hidden = true; drillOpen = false; }
+  document.addEventListener("click", e => {
+    if (drillOpen && !drill.contains(e.target)) {
+      // 允许触发元素自身处理
+      if (!e.target.closest("[data-drill-keep]")) hideDrill();
+    }
+  }, true);
+
+  // ── 悬浮提示 ──
+  const tip = document.createElement("div");
+  tip.className = "tip"; document.body.appendChild(tip);
+  function showTip(html, x, y) {
+    tip.innerHTML = html; tip.style.opacity = 1;
+    tip.style.left = clamp(x + 12, 4, window.innerWidth - 220) + "px";
+    tip.style.top = (y - 34) + "px";
+  }
+  function hideTip() { tip.style.opacity = 0; }
+
+  // ── 图表外框 ──
+  function frame(el, { title, sub, src }) {
+    const head = document.createElement("div");
+    if (title) head.innerHTML = `<p class="chart-title">${title}</p>${sub ? `<p class="chart-sub">${sub}</p>` : ""}`;
+    el.appendChild(head);
+    const body = document.createElement("div");
+    el.appendChild(body);
+    if (src) {
+      const s = document.createElement("p");
+      s.className = "chart-src"; s.textContent = "Source · " + src;
+      el.appendChild(s);
+    }
+    return body;
+  }
+
+  return { TAU, clamp, lerp, smooth, ease, makeRng, PAL, SERIES, bindCanvas, project, dotField, countUp, fmt, showDrill, hideDrill, showTip, hideTip, frame };
+})();
+
+</script>
+<script>
+// 封面引擎 · 5 轮失败轨迹带：ORM 零信号 / ORM 连坐 / PRM 逐步评分 三种归因着色
+// 防重叠：按 .cover-inner 文本块实测 bottom，轨迹带只画在文本块之下；不够高就撑高 #cover。
+(() => {
+  const host = document.getElementById("cover");
+  const canvas = document.getElementById("cover-canvas");
+  if (!host || !canvas) return;
+  const { fit, ctx } = U.bindCanvas(canvas);
+  const inner = host.querySelector(".cover-inner");
+  const hintline = document.getElementById("cover-hintline");
+  const REDUCE = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  const SERIF = RS("--serif");
+  const MONO = 'Menlo,"PingFang SC",monospace';
+  const D = window.RPT.coverTrajectory;
+  const TAPE_MIN = 208, TAPE_PAD = 26;
+
+  const COL = {
+    pos: RD("#008a6d"), neg: RD("#c22f4e"), zero: RC("--ink-lo"), half: RD("#b07a10"),
+    ink: RC("--ink"), inkMd: RC("--ink-md"), inkLo: RC("--ink-lo"),
+    line: RC("--line"), env: RD("#c3ccd6"), accent: RD("#2251ff"),
+  };
+
+  const MODES = {
+    "orm-zero": {
+      lab: "ATTRIBUTION · ORM 零信号",
+      hint: "<b>ORM 零信号</b>：失败 → 每轮 credit 全是 0.000，<b>全员沉默</b>（0 × γ = 0，零信号反向传播）。第 1 轮做对也白做。",
+      credit: () => D.turns.map(() => ({ v: D.orm.zero, kind: "zero" })),
+    },
+    "orm-blame": {
+      lab: "ATTRIBUTION · ORM 连坐 −1",
+      hint: "<b>ORM 连坐</b>：失败改判 −1 → 每轮统一罚 −0.857——<b>错怪好人</b>：第 1 轮正确的搜索和第 2 轮跑偏的查询背同样的锅。",
+      credit: () => D.turns.map(() => ({ v: D.orm.blame, kind: "neg" })),
+    },
+    "prm": {
+      lab: "ATTRIBUTION · PRM 逐步评分",
+      hint: "<b>PRM</b>：逐步独立评分——第 1 轮正分（绿）、第 2 轮负分（红）、第 3 轮半对小幅正分。<b>绿红分明</b>，保住对的、只改错的。",
+      credit: () => D.turns.map(t => ({ v: t.prm, kind: t.prm > 0 ? "pos" : t.prm === 0 ? "zero" : "neg" })),
+    },
+  };
+
+  let mode = "orm-zero";
+  let W = 0, H = 0, tape = null;
+  let born = performance.now();        // 结构时间轴原点
+  let modeBorn = born;                 // credit 扫入时间轴原点
+  let raf = 0, running = false;
+
+  function layout() {
+    const cr = host.getBoundingClientRect();
+    const ir = inner.getBoundingClientRect();
+    const textBottom = (ir.bottom - cr.top) + 6;
+    const need = textBottom + 18 + TAPE_MIN + TAPE_PAD;
+    if (host.clientHeight < need) host.style.height = Math.ceil(need) + "px";
+    else if (host.style.height && host.clientHeight > need + 60) host.style.height = "";
+    const v = fit();
+    W = v.w; H = v.h;
+    const compact = W < 880;
+    const L = compact ? 20 : Math.min(64, W * 0.04);
+    const top = textBottom + 18;
+    const n = D.turns.length;
+    const gap = compact ? 10 : 22;
+    const cw = (W - L * 2 - gap * (n - 1)) / n;
+    tape = { L, top, bottom: H - TAPE_PAD, compact, cw, gap, cells: [] };
+    let x = L;
+    for (let i = 0; i < n; i++) { tape.cells.push({ x, w: cw, turn: D.turns[i] }); x += cw + gap; }
+  }
+
+  const easeOut = t => 1 - Math.pow(1 - U.clamp(t, 0, 1), 3);
+  const fmtV = v => (v > 0 ? "+" : "") + v.toFixed(2);
+  const cOf = (kind, a = 1) => {
+    const c = kind === "pos" ? COL.pos : kind === "neg" ? COL.neg : COL.zero;
+    return a >= 1 ? c : c + Math.round(a * 255).toString(16).padStart(2, "0");
+  };
+
+  function drawTokenBar(x, y, w, h, n, color, p) {
+    const gap = 2, tw = (w - gap * (n - 1)) / n;
+    const total = Math.floor(n * U.clamp(p, 0, 1));
+    ctx.fillStyle = color;
+    for (let i = 0; i < total; i++) ctx.fillRect(x + i * (tw + gap), y, Math.max(tw, 1.5), h);
+  }
+  function roundRect(x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  function draw(now) {
+    if (!tape) return;
+    const tl = REDUCE ? 99 : (now - born) / 1000;      // 结构时间轴（秒）
+    const mtl = REDUCE ? 99 : (now - modeBorn) / 1000; // credit 扫入时间轴
+    ctx.clearRect(0, 0, W, H);
+    const { top, compact, cells } = tape;
+    const credits = MODES[mode].credit();
+
+    ctx.textBaseline = "alphabetic";
+    ctx.font = `700 10px ${MONO}`;
+    ctx.fillStyle = COL.accent;
+    ctx.textAlign = "left";
+    ctx.fillText("TRAJECTORY τ · 5 TURNS · 环境只回一个数", cells[0].x, top + 8);
+    const lastRight = cells[cells.length - 1].x + cells[cells.length - 1].w;
+    const stampA = REDUCE ? 1 : easeOut((tl - 1.7) / 0.5);
+    const stampW = 170, stampH = 26;
+    const stampX = lastRight - stampW;
+    ctx.textAlign = "right";
+    ctx.fillStyle = COL.inkLo;
+    if (!compact) {
+      ctx.save();
+      ctx.globalAlpha = Math.max(stampA, 0.001);
+      ctx.fillText(MODES[mode].lab, stampX - 12, top + 8);
+      ctx.restore();
+    } else {
+      ctx.fillText(MODES[mode].lab, lastRight, top + 8);
+    }
+
+    const headY = top + (compact ? 22 : 40);
+    const barTop = headY + (compact ? 14 : 26);
+    const modelH = compact ? 20 : 26, envH = 12, envGap = 5;
+    const baseline = tape.bottom - (compact ? 44 : 58);
+    const barMaxH = Math.max(42, baseline - (barTop + modelH + envGap + envH) - 42);
+
+    ctx.strokeStyle = COL.line; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(cells[0].x, baseline + 0.5);
+    ctx.lineTo(cells[cells.length - 1].x + cells[cells.length - 1].w, baseline + 0.5); ctx.stroke();
+
+    const sweep = easeOut(mtl / 0.7); // credit 高度整体 morph
+
+    cells.forEach((c, i) => {
+      const reveal = easeOut((tl - 0.15 - i * 0.22) / 0.5);
+      if (reveal <= 0) return;
+      ctx.save();
+      ctx.globalAlpha = reveal;
+      const T = c.turn, cx = c.x, cw = c.w;
+
+      ctx.textAlign = "left";
+      ctx.font = `700 ${compact ? 9.5 : 10.5}px ${MONO}`;
+      ctx.fillStyle = COL.ink;
+      ctx.fillText(`TURN ${T.n}`, cx, headY);
+      if (!compact) {
+        const tw = ctx.measureText(`TURN ${T.n} `).width;
+        ctx.font = `10.5px ${MONO}`;
+        ctx.fillStyle = COL.inkLo;
+        ctx.fillText(`· ${T.act} ${T.zh}`, cx + tw, headY);
+      }
+      const glyph = T.ok === 1 ? "✓" : T.ok === 0.5 ? "◐" : "✗";
+      ctx.font = `700 13px ${SERIF}`;
+      ctx.textAlign = "right";
+      ctx.fillStyle = T.ok === 1 ? COL.pos : T.ok === 0.5 ? COL.half : COL.neg;
+      ctx.fillText(glyph, cx + cw, headY);
+      if (!compact) {
+        ctx.textAlign = "left";
+        ctx.font = `12px ${SERIF}`;
+        ctx.fillStyle = COL.inkMd;
+        ctx.fillText(T.desc, cx, headY + 17);
+      }
+
+      drawTokenBar(cx, barTop, cw, modelH, T.tokens, COL.ink, easeOut((tl - 0.35 - i * 0.22) / 0.45));
+      if (T.envTokens > 0) {
+        drawTokenBar(cx, barTop + modelH + envGap, cw, envH, T.envTokens, COL.env, easeOut((tl - 0.55 - i * 0.22) / 0.4));
+        ctx.textAlign = "right";
+        ctx.font = `8.5px ${MONO}`;
+        ctx.fillStyle = COL.inkLo;
+        ctx.fillText("env·mask 0", cx + cw, barTop + modelH + envGap + envH + 11);
+      }
+
+      // credit 柱：sweep 控制高度，逐格 stagger 控制显影
+      const cr = credits[i];
+      const cIn = easeOut((mtl - 0.15 - i * 0.06) / 0.6);
+      const bw = Math.min(30, cw * 0.3), bx = cx + cw / 2 - bw / 2;
+      ctx.globalAlpha = reveal * Math.max(cIn, 0.0001);
+      const hh = Math.max(2.5, Math.abs(cr.v) * barMaxH * sweep);
+      if (cr.kind === "zero") {
+        ctx.fillStyle = COL.zero;
+        ctx.fillRect(bx, baseline - 2, bw, 2);
+      } else {
+        ctx.fillStyle = cOf(cr.kind);
+        if (cr.v >= 0) ctx.fillRect(bx, baseline - hh, bw, hh);
+        else ctx.fillRect(bx, baseline, bw, hh);
+      }
+      ctx.globalAlpha = reveal * cIn;
+      ctx.textAlign = "center";
+      ctx.font = `700 ${compact ? 9.5 : 11}px ${MONO}`;
+      ctx.fillStyle = cOf(cr.kind);
+      const vlab = cr.kind === "zero" ? "0.000" : fmtV(cr.v);
+      const off = Math.max(2.5, Math.abs(cr.v) * barMaxH * sweep);
+      if (cr.v >= 0) ctx.fillText(vlab, cx + cw / 2, baseline - off - 6);
+      else ctx.fillText(vlab, cx + cw / 2, baseline + off + 13);
+      ctx.restore();
+    });
+
+    // 格间流线 + 末端 reward 章
+    for (let i = 0; i < cells.length - 1; i++) {
+      const a = cells[i], b = cells[i + 1];
+      const ay = barTop + modelH / 2;
+      const p = easeOut((tl - 0.5 - i * 0.22) / 0.4);
+      if (p <= 0) continue;
+      const x2 = a.x + a.w + (b.x - (a.x + a.w)) * p;
+      ctx.strokeStyle = COL.inkLo; ctx.lineWidth = 1;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath(); ctx.moveTo(a.x + a.w, ay); ctx.lineTo(x2 - 4, ay); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = COL.inkLo;
+      ctx.beginPath();
+      ctx.moveTo(x2, ay); ctx.lineTo(x2 - 5, ay - 3.5); ctx.lineTo(x2 - 5, ay + 3.5);
+      ctx.closePath(); ctx.fill();
+    }
+    // reward 章：嵌在标签行右端（与归因标签同行，不与轮次头争空间）
+    if (!compact && stampA > 0) {
+      ctx.save();
+      ctx.globalAlpha = stampA;
+      const ry = top - 9;
+      ctx.fillStyle = RC("--paper");
+      ctx.strokeStyle = COL.neg; ctx.lineWidth = 1.5;
+      roundRect(stampX, ry, stampW, stampH, 4); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = COL.neg;
+      ctx.font = `700 10.5px ${MONO}`;
+      ctx.textAlign = "center";
+      ctx.fillText("reward = 0 · 失败", stampX + stampW / 2, ry + 17);
+      ctx.restore();
+    }
+  }
+
+  function tick(now) {
+    draw(now);
+    const busy = (now - modeBorn < 1300) || (now - born < 2500);
+    if (!REDUCE && busy) raf = requestAnimationFrame(tick);
+    else { running = false; drawOnce(); }
+  }
+  function drawOnce() { draw(REDUCE ? 0 : performance.now()); }
+
+  function kick() {
+    if (REDUCE) { drawOnce(); return; }
+    if (!running) { running = true; raf = requestAnimationFrame(tick); }
+  }
+
+  // 模式切换
+  document.getElementById("cover-mode").addEventListener("click", e => {
+    const b = e.target.closest("button[data-attrib]");
+    if (!b || b.dataset.attrib === mode) return;
+    mode = b.dataset.attrib;
+    document.querySelectorAll("#cover-mode button").forEach(x => x.classList.toggle("on", x === b));
+    hintline.innerHTML = MODES[mode].hint;
+    modeBorn = performance.now();
+    kick();
+  });
+
+  // 点击格子 → 下钻
+  canvas.addEventListener("click", e => {
+    if (!tape) return;
+    const r = canvas.getBoundingClientRect();
+    const x = e.clientX - r.left, y = e.clientY - r.top;
+    if (y < tape.top || y > H - 6) return;
+    const idx = tape.cells.findIndex(c => x >= c.x - 4 && x <= c.x + c.w + 4);
+    if (idx < 0) return;
+    const T = tape.cells[idx].turn;
+    const cr = MODES[mode].credit()[idx];
+    const modeZh = { "orm-zero": "ORM 零信号", "orm-blame": "ORM 连坐 −1", prm: "PRM 逐步评分" }[mode];
+    U.showDrill({
+      title: `第 ${T.n} 轮 · ${T.act} ${T.zh}`,
+      value: cr.kind === "zero" ? "0.000" : fmtV(cr.v),
+      sub: `定性：${T.desc}（${T.ok === 1 ? "做对" : T.ok === 0.5 ? "半对" : "做错"}）· 当前口径：${modeZh} · 模型段 ${T.tokens} token 进梯度，环境段 ${T.envTokens} token mask 0`,
+      source: "blog 开篇叙事（K9）· 口径读数 K1/K6",
+      x: e.clientX, y: e.clientY,
+    });
+  });
+
+  let rt = 0;
+  window.addEventListener("resize", () => {
+    clearTimeout(rt);
+    rt = setTimeout(() => { layout(); drawOnce(); }, 120);
+  });
+
+  layout();
+  if (REDUCE) requestAnimationFrame(() => { layout(); drawOnce(); });
+  else kick();
+})();
+
+</script>
+<script>
+// §1 形式化层 · 轨迹概率公式逐符号拆解 + action mask 示意条
+(() => {
+  /* ── 公式拆解 ── */
+  const FX = {
+    rho:  "整条轨迹在给定初始状态与任务上下文下的概率。它是后面一切 loss 与梯度推导的对象：<b>归因的前提，是先认清概率连乘在哪里进行</b>。",
+    ind:  "<b>可行性指示函数</b> 𝕀(s₀, x)：这条轨迹是否在环境动力学下合法完成（工具调用被接受、没有崩溃）。它不含任何可学习参数——环境说了算，模型不背锅也不抢功。",
+    prod: "<b>连乘号 Π</b>：把每个位置的概率乘起来得到整条轨迹的概率。关键在它的脚标——连乘的范围由 a(x) 决定。",
+    act:  "<b>位置集合 a(x)</b>：只有模型自己生成的 token 位置才进连乘（loss 里就是 action mask 标 1 的那些位）。环境返回的 observation token 由环境动力学决定，<b>不在连乘里</b>。",
+    p:    "<b>单 token 策略概率</b> p_θ(xₜ | c, x₁:ₜ₋₁)：模型在已有上下文下生成这一 token 的概率。梯度只通过这一项流向权重——所以 advantage 最终乘到的是<b>这些 token 的 log-prob</b>。",
+  };
+  const fwrap = document.getElementById("traj-formula");
+  if (fwrap) {
+    const lab = document.getElementById("traj-fx-lab");
+    const body = document.getElementById("traj-fx-body");
+    const names = { rho: "ρ · 轨迹概率", ind: "𝕀 · 可行性指示", prod: "Π · 连乘", act: "a(x) · 动作位置集合", p: "p_θ · 单 token 策略概率" };
+    fwrap.addEventListener("click", e => {
+      const t = e.target.closest(".term");
+      if (!t) return;
+      const on = t.classList.contains("on");
+      fwrap.querySelectorAll(".term").forEach(x => x.classList.remove("on"));
+      if (!on) {
+        t.classList.add("on");
+        lab.textContent = "公式拆解 · " + names[t.dataset.fx];
+        body.innerHTML = FX[t.dataset.fx];
+      } else {
+        lab.textContent = "公式拆解 · 点任意符号";
+        body.innerHTML = "整条轨迹在给定初始状态与任务上下文下的概率。它是后面一切 loss 与梯度推导的对象：<b>归因的前提是先认清概率连乘在哪里进行</b>。";
+      }
+    });
+  }
+
+  /* ── action mask 示意条 ── */
+  const host = document.getElementById("mask-strip");
+  if (!host) return;
+  // 段：name / 中文 / token 数 / 是否模型生成
+  const SEGS = [
+    { name: "PROMPT", zh: "任务指令", tk: 12, model: false },
+    { name: "THINK", zh: "推理", tk: 14, model: true },
+    { name: "SEARCH", zh: "工具调用", tk: 8, model: true },
+    { name: "INFORMATION", zh: "检索结果", tk: 22, model: false },
+    { name: "THINK", zh: "纠错推理", tk: 10, model: true },
+    { name: "SEARCH", zh: "二次调用", tk: 6, model: true },
+    { name: "INFORMATION", zh: "检索结果", tk: 15, model: false },
+    { name: "ANSWER", zh: "最终答案", tk: 9, model: true },
+  ];
+  const strip = document.createElement("div");
+  strip.className = "mask-strip";
+  SEGS.forEach((s, i) => {
+    const d = document.createElement("div");
+    d.className = "mask-seg " + (s.model ? "model" : "env");
+    d.style.flex = `0 1 ${Math.max(s.tk * 4.6, 56)}px`;
+    d.setAttribute("data-drill-keep", "");
+    d.innerHTML = `<span class="seg-name">${s.name}</span><span class="seg-sub">${s.zh} · ${s.tk} tok</span><span class="seg-bit">${s.model ? 1 : 0}</span>`;
+    d.addEventListener("click", ev => {
+      U.showDrill({
+        title: `${s.name} · ${s.zh}`,
+        value: s.model ? "mask = 1" : "mask = 0",
+        sub: s.model
+          ? `模型生成的 ${s.tk} 个 token 参与训练：loss 里它们的对数概率被连乘，advantage 乘到它们头上。`
+          : `${s.tk} 个 token 由环境返回（不由模型生成），整体 mask：不进梯度。若放行，等于逼模型学习预测环境返回什么——策略梯度被污染。`,
+        source: "教材转引 SearchR1 实现（K8）· AppWorld POMDP（K3）",
+        x: ev.clientX, y: ev.clientY,
+      });
+    });
+    strip.appendChild(d);
+  });
+  host.appendChild(strip);
+  const lg = document.createElement("div");
+  lg.className = "mask-legend";
+  lg.innerHTML = `<span class="lg"><span class="sw m"></span>模型生成 · 进梯度（think / search / answer）</span>
+    <span class="lg"><span class="sw e"></span>环境返回 · mask 0（prompt / information）</span>
+    <span class="lg">loss 只对 mask = 1 的位求和</span>`;
+  host.appendChild(lg);
+})();
+
+</script>
+<script>
+// §2 对照实验 · Mini Agent Loop 分轮 credit：ORM（口径切换）vs PRM
+(() => {
+  const host = document.getElementById("credit-chart");
+  if (!host) return;
+  const D = window.RPT.miniLoop;
+  const NS = "http://www.w3.org/2000/svg";
+  const body = U.frame(host, {
+    title: "只有第 2 步错的坏计划：ORM 全序列一个数，PRM 逐步分明",
+    sub: "纵轴 = 该步分到的 credit · 绿 = 正分 / 红 = 负分 / 灰 = 零信号 · 切换 ORM 口径看两种失败 · 每根柱可点",
+    src: "教材 Mini Agent Loop 实验，blog 转述（K1）· 框架出处 arXiv:2305.20050（K5）",
+  });
+
+  const W = 880, H = 440;
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  svg.style.cssText = "width:100%;height:auto;display:block";
+  body.appendChild(svg);
+  const el = (t, at, st) => {
+    const e = document.createElementNS(NS, t);
+    for (const k in at) e.setAttribute(k, at[k]);
+    if (st) e.textContent = st;
+    return e;
+  };
+  const txt = (x, y, s, { size = 11, w = 400, fill = RC("--ink-md"), anchor = "middle", mono = true, italic = false } = {}) => {
+    const t = el("text", { x, y, "font-size": size, "font-weight": w, fill, "text-anchor": anchor, "paint-order": "stroke", stroke: RC("--paper"), "stroke-width": 3 });
+    t.style.fontFamily = mono ? 'Menlo,"PingFang SC",monospace' : RS("--serif");
+    if (italic) t.style.fontStyle = "italic";
+    t.textContent = s;
+    return t;
+  };
+
+  const mL = 64, mR = 250, mT = 46, mB = 74;
+  const pw = W - mL - mR, ph = H - mT - mB;
+  const zeroY = mT + ph * 0.5;
+  const unit = ph * 0.42; // 1.0 credit 的像素高
+  const yOf = v => zeroY - v * unit;
+
+  const C = { pos: RD("#008a6d"), neg: RD("#c22f4e"), zero: RC("--ink-lo"), ink: RC("--ink"), inkLo: RC("--ink-lo"), line: RC("--line"), grid: RC("--line-lo") };
+
+  // 网格与零轴
+  [-1, -0.5, 0.5, 1].forEach(v => {
+    svg.appendChild(el("line", { x1: mL, y1: yOf(v), x2: mL + pw, y2: yOf(v), stroke: C.grid, "stroke-width": 1 }));
+    svg.appendChild(txt(mL - 8, yOf(v) + 3.5, (v > 0 ? "+" : "") + v.toFixed(1), { size: 9.5, anchor: "end", fill: C.inkLo }));
+  });
+  svg.appendChild(el("line", { x1: mL, y1: zeroY, x2: mL + pw, y2: zeroY, stroke: C.ink, "stroke-width": 1.4 }));
+
+  // 口径切换
+  let ormMode = "zero"; // zero | blame
+  const ctl = document.createElement("div");
+  ctl.className = "seg-ctl";
+  ctl.innerHTML = `<button data-m="zero" class="on">ORM · 零信号（0 × γ = 0）</button><button data-m="blame">ORM · 失败给 −1（连坐）</button>`;
+  body.insertBefore(ctl, svg);
+
+  const groupW = pw / D.steps.length;
+  const bars = []; // {rect, valEl, stepIdx, series}
+  const t0 = performance.now();
+  const REDUCE = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  D.steps.forEach((s, i) => {
+    const gx = mL + groupW * i + groupW / 2;
+    const bw = Math.min(34, groupW * 0.2);
+    // ORM 柱
+    const orm = el("rect", { x: gx - bw - 5, y: zeroY, width: bw, height: 0, fill: C.zero, cursor: "pointer" });
+    orm.setAttribute("data-drill-keep", "");
+    svg.appendChild(orm);
+    const ormV = txt(gx - bw / 2 - 5, zeroY - 8, "0.000", { size: 10, w: 700, fill: C.zero });
+    svg.appendChild(ormV);
+    bars.push({ rect: orm, valEl: ormV, step: i, series: "orm", x: gx - bw / 2 - 5 });
+    // PRM 柱
+    const pv = D.prm[i];
+    const pc = pv >= 0 ? C.pos : C.neg;
+    const prm = el("rect", { x: gx + 5, y: pv >= 0 ? yOf(pv) : zeroY, width: bw, height: Math.abs(pv) * unit, fill: pc, cursor: "pointer" });
+    prm.setAttribute("data-drill-keep", "");
+    svg.appendChild(prm);
+    const prmV = txt(gx + bw / 2 + 5, pv >= 0 ? yOf(pv) - 7 : yOf(pv) + 14, (pv > 0 ? "+" : "") + pv.toFixed(3), { size: 10, w: 700, fill: pc });
+    svg.appendChild(prmV);
+    bars.push({ rect: prm, valEl: prmV, step: i, series: "prm", x: gx + bw / 2 + 5, anim: true });
+    // 步骤标签
+    svg.appendChild(txt(gx, H - 44, `STEP ${s.n}`, { size: 10, w: 700, fill: C.ink }));
+    svg.appendChild(txt(gx, H - 28, s.name, { size: 11.5, w: 700, mono: false, fill: RC("--ink") }));
+    const mark = s.correct ? ["✓", C.pos] : ["✗", C.neg];
+    svg.appendChild(txt(gx, H - 12, mark[0], { size: 12, w: 700, fill: mark[1] }));
+    svg.appendChild(el("line", { x1: gx, y1: H - 58, x2: gx, y2: H - 50, stroke: C.line, "stroke-width": 1 }));
+  });
+
+  // 图例
+  const lgY = 18;
+  svg.appendChild(el("rect", { x: mL, y: lgY - 8, width: 12, height: 12, fill: C.zero }));
+  svg.appendChild(txt(mL + 18, lgY + 2, "ORM（单一 trajectory 信号）", { size: 10.5, anchor: "start", fill: RC("--ink-md") }));
+  svg.appendChild(el("rect", { x: mL + 218, y: lgY - 8, width: 12, height: 12, fill: C.pos }));
+  svg.appendChild(txt(mL + 234, lgY + 2, "PRM 正分", { size: 10.5, anchor: "start", fill: RC("--ink-md") }));
+  svg.appendChild(el("rect", { x: mL + 312, y: lgY - 8, width: 12, height: 12, fill: C.neg }));
+  svg.appendChild(txt(mL + 328, lgY + 2, "PRM 负分", { size: 10.5, anchor: "start", fill: RC("--ink-md") }));
+
+  // 右侧读数栏
+  const rx = mL + pw + 30;
+  svg.appendChild(el("line", { x1: mL + pw + 16, y1: mT - 10, x2: mL + pw + 16, y2: mT + ph + 10, stroke: C.line, "stroke-width": 1 }));
+  const ro = (y, val, col, lab, drill) => {
+    const g = el("g", { cursor: "pointer" });
+    g.setAttribute("data-drill-keep", "");
+    g.appendChild(txt(rx, y, val, { size: 26, w: 700, fill: col, anchor: "start" }));
+    g.appendChild(txt(rx, y + 20, lab, { size: 10.5, anchor: "start", fill: RC("--ink-md") }));
+    g.addEventListener("click", e => {
+      const msgs = {
+        gap: { title: "PRM 区分度 = 19 × ORM", value: "19×", sub: "同一坏轨迹上 PRM 逐步评分的正负区分度是 ORM 的 19 倍（实验读数）。", source: "教材实验（K1）" },
+        pp: { title: "PRM 任务成功率", value: "+30pp", sub: "同等步数下，PRM 训练的任务成功率比 ORM 高约 30 个百分点；代价是每步都要评估。", source: "教材实验（K1）" },
+        cost: { title: "PRM 的代价", value: "逐步评估", sub: "真实场景意味着标注成本，或再训一个打分模型——这是全部中间路线的动机。", source: "blog §2（K1）" },
+      };
+      const m = msgs[drill];
+      U.showDrill({ ...m, x: e.clientX, y: e.clientY });
+    });
+    svg.appendChild(g);
+  };
+  ro(mT + 40, "19×", RD("#2251ff"), "PRM 区分度 / ORM", "gap");
+  ro(mT + 118, "+30pp", RD("#008a6d"), "PRM 成功率高出约 30 个百分点", "pp");
+  ro(mT + 196, "每步评估", RD("#c22f4e"), "PRM 的代价：标注或再训打分模型", "cost");
+
+  // ORM 口径切换动画
+  function ormVal() { return ormMode === "zero" ? D.ormZero : D.ormBlame; }
+  ctl.addEventListener("click", e => {
+    const b = e.target.closest("button[data-m]");
+    if (!b) return;
+    ormMode = b.dataset.m;
+    ctl.querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b));
+    bars.forEach(b => { b._from = null; });
+    startOrm();
+  });
+  function startOrm() {
+    if (REDUCE) { applyOrmStatic(); return; }
+    const anim = { s: performance.now() };
+    const step = now => {
+      const k = U.clamp((now - anim.s) / 500, 0, 1);
+      const ease = 1 - Math.pow(1 - k, 3);
+      const vals = ormVal();
+      bars.filter(b => b.series === "orm").forEach(b => {
+        const val = vals[b.step];
+        const col = ormMode === "zero" ? C.zero : C.neg;
+        b.rect.setAttribute("fill", col);
+        const h = Math.abs(val) * unit * ease;
+        if (val >= 0) { b.rect.setAttribute("y", yOf(val * ease)); b.rect.setAttribute("height", h); }
+        else { b.rect.setAttribute("y", zeroY); b.rect.setAttribute("height", h); }
+        b.valEl.setAttribute("fill", col);
+        b.valEl.textContent = val.toFixed(3);
+        b.valEl.setAttribute("y", val >= 0 ? yOf(val * ease) - 7 : zeroY + h + 14);
+      });
+      if (k < 1) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  }
+  function applyOrmStatic() {
+    const vals = ormVal();
+    bars.filter(b => b.series === "orm").forEach(b => {
+      const val = vals[b.step];
+      const col = ormMode === "zero" ? C.zero : C.neg;
+      b.rect.setAttribute("fill", col);
+      if (val >= 0) { b.rect.setAttribute("y", yOf(val)); b.rect.setAttribute("height", Math.abs(val) * unit); }
+      else { b.rect.setAttribute("y", zeroY); b.rect.setAttribute("height", Math.abs(val) * unit); }
+      b.valEl.setAttribute("fill", col);
+      b.valEl.textContent = val.toFixed(3);
+      b.valEl.setAttribute("y", val >= 0 ? yOf(val) - 7 : yOf(val) + 14);
+    });
+  }
+
+  // PRM 柱入场
+  function prmIn(now) {
+    const k = REDUCE ? 1 : U.clamp((now - t0 - 150) / 900, 0, 1);
+    const e = 1 - Math.pow(1 - k, 3);
+    bars.filter(b => b.series === "prm").forEach(b => {
+      const val = D.prm[b.step];
+      const h = Math.abs(val) * unit * e;
+      b.rect.setAttribute("height", h);
+      b.rect.setAttribute("y", val >= 0 ? zeroY - h : zeroY);
+      b.valEl.setAttribute("y", val >= 0 ? zeroY - h - 7 : zeroY + h + 14);
+      b.valEl.setAttribute("opacity", k > 0.7 ? 1 : 0);
+    });
+    if (k < 1) requestAnimationFrame(prmIn);
+    else startOrm();
+  }
+
+  // 柱下钻
+  bars.forEach(b => {
+    b.rect.addEventListener("click", e => {
+      const s = D.steps[b.step];
+      const ormv = ormVal()[b.step];
+      const prmv = D.prm[b.step];
+      U.showDrill({
+        title: `STEP ${s.n} · ${s.name}`,
+        value: b.series === "orm" ? ormv.toFixed(3) : (prmv > 0 ? "+" : "") + prmv.toFixed(3),
+        sub: `${s.correct ? "本步正确" : "本步错误"}（坏轨迹只有第 2 步错，π 取成 3）· ORM 零信号 ${D.ormZero[b.step].toFixed(3)} / ORM 连坐 ${D.ormBlame[b.step].toFixed(3)} / PRM ${(prmv > 0 ? "+" : "") + prmv.toFixed(3)}`,
+        source: "教材 Mini Agent Loop 实验读数（K1）",
+        x: e.clientX, y: e.clientY,
+      });
+    });
+  });
+
+  // 入场
+  const io = new IntersectionObserver(es => {
+    es.forEach(en => {
+      if (!en.isIntersecting) return;
+      io.disconnect();
+      requestAnimationFrame(prmIn);
+    });
+  }, { threshold: 0.2 });
+  io.observe(svg);
+  if (REDUCE) { applyOrmStatic(); bars.filter(b=>b.series==="prm").forEach(b=>{b.valEl.setAttribute("opacity",1);}); }
+})();
+
+</script>
+<script>
+// §3 路线二 · IGPO 迷你图：log-prob 增量当 turn reward（+2.5 / −1.2）
+(() => {
+  const host = document.getElementById("igpo-mini");
+  if (!host) return;
+  const G = window.RPT.igpo;
+  const NS = "http://www.w3.org/2000/svg";
+  const W = 380, H = 132;
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  svg.style.cssText = "width:100%;max-width:420px;height:auto;display:block";
+  host.appendChild(svg);
+  const el = (t, at, st) => {
+    const e = document.createElementNS(NS, t);
+    for (const k in at) e.setAttribute(k, at[k]);
+    if (st) e.textContent = st;
+    return e;
+  };
+  const mono = 'Menlo,"PingFang SC",monospace';
+
+  const x0 = 66, x1 = W - 128;         // 轴范围
+  const v0 = -5, v1 = 0;               // log-prob 范围
+  const X = v => x0 + (v - v0) / (v1 - v0) * (x1 - x0);
+
+  // 轴
+  [ -5, -4, -3, -2, -1, 0 ].forEach(v => {
+    svg.appendChild(el("line", { x1: X(v), y1: 30, x2: X(v), y2: 108, stroke: RC("--line-lo"), "stroke-width": 1 }));
+    const t = el("text", { x: X(v), y: 122, "font-size": 9, fill: RC("--ink-lo"), "text-anchor": "middle", "font-family": mono });
+    t.textContent = v.toFixed(0) + ".0";
+    svg.appendChild(t);
+  });
+  svg.appendChild(el("line", { x1: x0, y1: 108, x2: x1, y2: 108, stroke: RC("--line"), "stroke-width": 1 }));
+
+  const rows = [
+    { y: 48, d: G.good, col: RD("#008a6d"), tag: "找回证据", lab: "更确信 → rᴵᴳ = +2.5" },
+    { y: 84, d: G.bad, col: RD("#c22f4e"), tag: "被带偏", lab: "更糊涂 → rᴵᴳ = −1.2" },
+  ];
+  rows.forEach(r => {
+    const g = el("g", { cursor: "pointer" });
+    g.setAttribute("data-drill-keep", "");
+    // 行标签
+    const tag = el("text", { x: 2, y: r.y + 4, "font-size": 11.5, fill: RC("--ink"), "font-weight": 700, "font-family": RS("--serif") });
+    tag.textContent = r.tag;
+    g.appendChild(tag);
+    // before → after 箭头带
+    const xa = X(r.d.before), xb = X(r.d.after);
+    g.appendChild(el("line", { x1: xa, y1: r.y, x2: xb, y2: r.y, stroke: r.col, "stroke-width": 2.5 }));
+    // 箭头方向取决于增减
+    const dir = xb > xa ? 1 : -1;
+    g.appendChild(el("path", { d: `M ${xb} ${r.y} l ${-6 * dir} -4 v 8 z`, fill: r.col }));
+    g.appendChild(el("circle", { cx: xa, cy: r.y, r: 3.4, fill: RC("--paper"), stroke: RC("--ink-md"), "stroke-width": 1.6 }));
+    g.appendChild(el("circle", { cx: xb, cy: r.y, r: 4, fill: r.col }));
+    // 数值标
+    const b4 = el("text", { x: xa, y: r.y - 9, "font-size": 9, fill: RC("--ink-md"), "text-anchor": "middle", "font-family": mono });
+    b4.textContent = r.d.before.toFixed(1);
+    g.appendChild(b4);
+    const af = el("text", { x: xb, y: r.y - 9, "font-size": 9.5, "font-weight": 700, fill: r.col, "text-anchor": "middle", "font-family": mono });
+    af.textContent = r.d.after.toFixed(1);
+    g.appendChild(af);
+    const lab = el("text", { x: x1 + 10, y: r.y + 4, "font-size": 10, "font-weight": 700, fill: r.col, "font-family": mono });
+    lab.textContent = r.lab;
+    g.appendChild(lab);
+    g.addEventListener("click", e => {
+      U.showDrill({
+        title: `IGPO · ${r.tag}`,
+        value: (r.d.r > 0 ? "+" : "") + r.d.r.toFixed(1),
+        sub: `第 t 轮交互后，模型对 ground-truth 答案的 log-prob 从 ${r.d.before.toFixed(1)} 变到 ${r.d.after.toFixed(1)}，增量即 turn 级 reward rᴵᴳ。现成标量，可直接进折扣累积，不需要 Monte Carlo 估值；代价是依赖高质量标准答案。`,
+        source: "教材转引 IGPO（K7）· 示例数值",
+        x: e.clientX, y: e.clientY,
+      });
+    });
+    svg.appendChild(g);
+  });
+  const cap = el("text", { x: 2, y: 14, "font-size": 10, fill: RC("--ink-md"), "font-family": mono });
+  cap.textContent = "模型对标准答案的 log-prob · 交互前 → 交互后";
+  svg.appendChild(cap);
+})();
+
+</script>
+<script>
+// §4 turn-level 反向折扣 · γ 可交互：G_t = γ^(N−t) · R
+(() => {
+  const host = document.getElementById("discount-chart");
+  if (!host) return;
+  const D = window.RPT.discount;
+  const NS = "http://www.w3.org/2000/svg";
+  const REDUCE = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const body = U.frame(host, {
+    title: "从最终结果往回推：第 t 轮分到 γ⁽⁷⁻ᵗ⁾ · 1.0",
+    sub: "只有第 7 轮有 reward 1.0 · 拖动 γ 看数列怎么塌缩 · γ = 1 人人全额，γ 越小越早的轮越被压低 · 每根柱可点",
+    src: "教材示例（K6）· γ = 0.9 系传统 RL 惯例而非消融",
+  });
+
+  // 控制行
+  const ctl = document.createElement("div");
+  ctl.className = "gamma-ctl";
+  ctl.innerHTML = `<span class="g-lab">DISCOUNT γ</span>
+    <input type="range" min="0.5" max="1" step="0.01" value="${D.gammaDefault}" aria-label="折扣因子 γ">
+    <span class="g-read">γ = 0.90</span>`;
+  body.appendChild(ctl);
+  const slider = ctl.querySelector("input");
+  const read = ctl.querySelector(".g-read");
+
+  const W = 880, H = 380;
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  svg.style.cssText = "width:100%;height:auto;display:block";
+  body.appendChild(svg);
+  const el = (t, at, st) => {
+    const e = document.createElementNS(NS, t);
+    for (const k in at) e.setAttribute(k, at[k]);
+    if (st) e.textContent = st;
+    return e;
+  };
+  const mono = 'Menlo,"PingFang SC",monospace';
+
+  const mL = 56, mR = 30, mT = 30, mB = 64;
+  const pw = W - mL - mR, ph = H - mT - mB;
+  const baseY = mT + ph;
+  const unit = ph * 0.84;
+  const lerpC = t => {
+    const pa = [125, 155, 255], pb = [18, 51, 184]; // #7d9bff → #1233b8
+    return `rgb(${pa.map((v, i) => Math.round(v + (pb[i] - v) * t)).join(",")})`;
+  };
+
+  const N = D.turns;
+  const bw = Math.min(64, pw / N * 0.5);
+  const bars = [], vals = [];
+  for (let i = 0; i < N; i++) {
+    const cx = mL + pw * (i + 0.5) / N;
+    const r = el("rect", { x: cx - bw / 2, y: baseY, width: bw, height: 0, rx: 2, cursor: "pointer" });
+    r.setAttribute("data-drill-keep", "");
+    svg.appendChild(r);
+    const v = el("text", { x: cx, y: baseY, "font-size": 11, "font-weight": 700, fill: RC("--ink"), "text-anchor": "middle", "font-family": mono, "paint-order": "stroke", stroke: RC("--paper"), "stroke-width": 3 });
+    svg.appendChild(v);
+    const tk = el("text", { x: cx, y: baseY + 22, "font-size": 10, fill: RC("--ink-md"), "text-anchor": "middle", "font-family": mono });
+    tk.textContent = `TURN ${i + 1}`;
+    svg.appendChild(tk);
+    bars.push({ rect: r, valEl: v, cx, i });
+    vals.push({ cur: 0 });
+  }
+  // 顶端锚线：第 7 轮全额位
+  svg.appendChild(el("line", { x1: mL, y1: mT + 8, x2: mL + pw, y2: mT + 8, stroke: RC("--line-lo"), "stroke-width": 1 }));
+  const full = el("text", { x: mL + pw, y: mT + 2, "font-size": 9.5, fill: RC("--ink-lo"), "text-anchor": "end", "font-family": mono });
+  full.textContent = "reward 1.0 全额位（只有第 7 轮拿得到）";
+  svg.appendChild(full);
+  // 轴
+  svg.appendChild(el("line", { x1: mL, y1: baseY + 0.5, x2: mL + pw, y2: baseY + 0.5, stroke: RC("--ink"), "stroke-width": 1.2 }));
+
+  const seqLine = document.createElement("p");
+  seqLine.className = "gamma-seq";
+  body.appendChild(seqLine);
+
+  let gamma = D.gammaDefault;
+  const targetOf = g => Array.from({ length: N }, (_, i) => Math.pow(g, N - 1 - i) * D.reward);
+
+  function render(valsNow, showVals) {
+    bars.forEach((b, i) => {
+      const h = Math.max(valsNow[i] * unit, 1.5);
+      b.rect.setAttribute("y", baseY - h);
+      b.rect.setAttribute("height", h);
+      b.rect.setAttribute("fill", lerpC(i / (N - 1)));
+      b.valEl.setAttribute("y", baseY - h - 7);
+      b.valEl.textContent = showVals ? valsNow[i].toFixed(3) : "";
+    });
+    seqLine.innerHTML = "G = [" + valsNow.map(v => `<b>${v.toFixed(3)}</b>`).join(", ") + "]" +
+      ` &nbsp;·&nbsp; 第 1 轮只分到 ${valsNow[0].toFixed(3)}，第 7 轮全额 ${valsNow[N - 1].toFixed(3)}`;
+  }
+
+  let raf = 0;
+  function animateTo(g) {
+    gamma = g;
+    read.textContent = `γ = ${g.toFixed(2)}`;
+    const tgt = targetOf(g);
+    if (REDUCE) { tgt.forEach((v, i) => vals[i].cur = v); render(tgt, true); return; }
+    cancelAnimationFrame(raf);
+    const from = vals.map(v => v.cur);
+    const s = performance.now();
+    const step = now => {
+      const k = U.clamp((now - s) / 420, 0, 1);
+      const e = 1 - Math.pow(1 - k, 3);
+      const nowv = tgt.map((v, i) => from[i] + (v - from[i]) * e);
+      nowv.forEach((v, i) => vals[i].cur = v);
+      render(nowv, true);
+      if (k < 1) raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+  }
+
+  slider.addEventListener("input", () => animateTo(parseFloat(slider.value)));
+
+  bars.forEach((b, i) => {
+    b.rect.addEventListener("click", e => {
+      const v = targetOf(gamma)[i];
+      U.showDrill({
+        title: `第 ${i + 1} 轮分到的回报`,
+        value: v.toFixed(3),
+        sub: `G_${i + 1} = γ^(7−${i + 1}) × 1.0 = ${gamma.toFixed(2)}^${N - 1 - i} × 1.0。γ = 0.9 时是 ${Math.pow(0.9, N - 1 - i).toFixed(3)}——越早的轮次离结果越远、折扣越大；教材注明 0.9 来自传统 RL 惯例，未经系统性扫描（Q2）。`,
+        source: "教材示例（K6）",
+        x: e.clientX, y: e.clientY,
+      });
+    });
+  });
+
+  // 入场
+  const io = new IntersectionObserver(es => {
+    es.forEach(en => { if (en.isIntersecting) { io.disconnect(); animateTo(D.gammaDefault); } });
+  }, { threshold: 0.2 });
+  io.observe(svg);
+  if (REDUCE) { targetOf(D.gammaDefault).forEach((v, i) => vals[i].cur = v); render(targetOf(D.gammaDefault), true); }
+})();
+
+</script>
+<script>
+// §5 GSPO-token 公式拆解 + advantage 粒度图（序列级 / token 级 / turn 级）
+(() => {
+  /* ── 公式拆解 ── */
+  const FX = {
+    s: "第 i 条序列第 t 个 token 的重要性比率。妙处在构造：<b>数值上恒等于序列级比率 s<sub>i</sub></b>，所以目标函数、裁剪条件、理论梯度与 GSPO 完全等价。",
+    sg1: "<b>sg[·] 是 stop-gradient</b>：只取数值、不回传梯度。外层 sg[s<sub>i</sub>(θ)] 把序列级比率当成一个<b>纯数值缩放因子</b>挂在外面。",
+    pi: "<b>分子：当前策略</b>在该 token 的概率 π<sub>θ</sub>(y<sub>i,t</sub> | x, y<sub>i,&lt;t</sub>)——<b>不带 sg，梯度从这里走</b>。这是整个式子里唯一让梯度流过的口子。",
+    sg2: "<b>分母：同一个概率的 stop-gradient 副本</b>。数值上分子 = 分母，这一项的比率为 1——于是 s<sub>i,t</sub> 数值上就是 sg[s<sub>i</sub>] = s<sub>i</sub>；但梯度表达式里，每个 token 的 ∇log π 前面都留出了一个<b>可乘 advantage 的位</b>。",
+  };
+  const fwrap = document.getElementById("gspo-formula");
+  if (fwrap) {
+    const lab = document.getElementById("gspo-fx-lab");
+    const body = document.getElementById("gspo-fx-body");
+    const names = { s: "s(i,t) · token 级比率", sg1: "sg · stop-gradient", pi: "π_θ · 分子（带梯度）", sg2: "sg[π_θ] · 分母（数值副本）" };
+    const def = "第 i 条序列第 t 个 token 的重要性比率。妙处在它的构造：<b>数值上恒等于序列级比率 s<sub>i</sub></b>，所以目标、裁剪条件、理论梯度与 GSPO 完全等价。";
+    fwrap.addEventListener("click", e => {
+      const t = e.target.closest(".term");
+      if (!t) return;
+      const on = t.classList.contains("on");
+      fwrap.querySelectorAll(".term").forEach(x => x.classList.remove("on"));
+      if (!on) { t.classList.add("on"); lab.textContent = "公式拆解 · " + names[t.dataset.fx]; body.innerHTML = FX[t.dataset.fx]; }
+      else { lab.textContent = "公式拆解 · 点任意符号"; body.innerHTML = def; }
+    });
+  }
+
+  /* ── advantage 粒度图 ── */
+  const host = document.getElementById("tokenA-chart");
+  if (!host) return;
+  const NS = "http://www.w3.org/2000/svg";
+  const REDUCE = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const body = U.frame(host, {
+    title: "梯度里的 advantage 位：同一 turn 的所有 token 共享 A，就是 turn 级归因",
+    sub: "一条演示序列：3 个 turn、共 12 个 token · 切换粒度看 A 怎么落到 token 上 · 每个 token 可点",
+    src: "GSPO-token 构造与等价性论证（arXiv:2507.18071 §4.3，K4）· 演示数值为示意",
+  });
+
+  const TURNS = window.RPT.gspoToken.turns; // [{t, tokens, A}]
+  const SEQ_A = 0.42;
+  const TOK_A = [0.70, -0.30, 0.50, 0.20, -0.60, 0.10, -0.40, 0.30, 0.60, -0.20, 0.40, 0.10];
+  const MODES = {
+    seq:  { name: "序列级 · GSPO 默认", desc: "整条 response 当一个 action：12 个 token 共享同一个 A。匹配 outcome 级奖励，但到 turn 级归因就力不从心。" },
+    tok:  { name: "token 级 · 可定制", desc: "每个 token 一个 advantage——GSPO-token 的梯度结构允许的逐 token 定制位。粒度最细，但也最需要外部信号支撑。" },
+    turn: { name: "turn 级 · 正式口子", desc: "把同一 turn 的所有 token 设成同一个 A(i,t)（此处借用 §2 的 PRM 读数），就精确得到 turn 级归因——算法层为多轮留的正式口子，不是工程 hack。" },
+  };
+
+  const ctl = document.createElement("div");
+  ctl.className = "seg-ctl";
+  ctl.innerHTML = `<button data-m="seq" class="on">序列级共享 A</button><button data-m="tok">token 级定制</button><button data-m="turn">turn 级共享 A</button>`;
+  body.appendChild(ctl);
+
+  const W = 880, H = 320;
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  svg.style.cssText = "width:100%;height:auto;display:block";
+  body.appendChild(svg);
+  const el = (t, at, st) => {
+    const e = document.createElementNS(NS, t);
+    for (const k in at) e.setAttribute(k, at[k]);
+    if (st) e.textContent = st;
+    return e;
+  };
+  const mono = 'Menlo,"PingFang SC",monospace';
+  const serif = RS("--serif");
+
+  const mL = 118, mT = 54, cellW = 56, cellH = 46, gap = 7;
+  const rCol = 690; // 右侧读数栏
+
+  svg.appendChild(el("line", { x1: rCol - 22, y1: 20, x2: rCol - 22, y2: H - 24, stroke: RC("--line"), "stroke-width": 1 }));
+
+  const cells = [];
+  TURNS.forEach((T, ti) => {
+    const y = mT + ti * (cellH + 44);
+    // turn 标签
+    const tlab = el("text", { x: 4, y: y + cellH / 2 + 4, "font-size": 12, "font-weight": 700, fill: RC("--ink"), "font-family": serif });
+    tlab.textContent = `TURN ${T.t}`;
+    svg.appendChild(tlab);
+    for (let k = 0; k < T.tokens; k++) {
+      const x = mL + k * (cellW + gap);
+      const g = el("g", { cursor: "pointer" });
+      g.setAttribute("data-drill-keep", "");
+      const r = el("rect", { x, y, width: cellW, height: cellH, rx: 3 });
+      g.appendChild(r);
+      const v = el("text", { x: x + cellW / 2, y: y + cellH / 2 + 4.5, "font-size": 11.5, "font-weight": 700, "text-anchor": "middle", "font-family": mono, "paint-order": "stroke", stroke: RC("--paper"), "stroke-width": 3 });
+      g.appendChild(v);
+      const sub = el("text", { x: x + cellW / 2, y: y + cellH + 14, "font-size": 8.5, fill: RC("--ink-lo"), "text-anchor": "middle", "font-family": mono });
+      sub.textContent = `y${T.t},${k + 1}`;
+      g.appendChild(sub);
+      svg.appendChild(g);
+      cells.push({ g, rect: r, valEl: v, ti, k, x, y });
+    }
+    const tw = TURNS[ti].tokens * (cellW + gap);
+    const brace = el("path", { d: `M ${mL} ${y - 8} h ${tw - gap}`, stroke: RC("--line"), "stroke-width": 1.5, fill: "none" });
+    svg.appendChild(brace);
+    const bl = el("text", { x: mL + tw - gap, y: y - 14, "font-size": 9.5, "font-weight": 700, fill: RC("--ink-md"), "text-anchor": "end", "font-family": mono });
+    bl.textContent = `${T.tokens} token`;
+    svg.appendChild(bl);
+  });
+
+  // 右侧模式读数
+  const rTitle = el("text", { x: rCol, y: 66, "font-size": 15, "font-weight": 700, fill: RD("#2251ff"), "font-family": serif });
+  svg.appendChild(rTitle);
+  const rBody = el("text", { x: rCol, y: 92, "font-size": 12, fill: RC("--ink-md"), "font-family": serif });
+  rBody.style.lineHeight = "1.7";
+  svg.appendChild(rBody);
+
+  let cur = "seq";
+  const colOf = v => v > 0 ? RD("#008a6d") : v < 0 ? RD("#c22f4e") : RC("--ink-lo");
+
+  function fillText(text, maxChars) {
+    // 简易折行：按字符数切
+    let line = "", lines = [];
+    for (const ch of text) {
+      line += ch;
+      if (line.length >= maxChars) { lines.push(line); line = ""; }
+    }
+    if (line) lines.push(line);
+    return lines;
+  }
+
+  function apply(mode) {
+    cur = mode;
+    ctl.querySelectorAll("button").forEach(b => b.classList.toggle("on", b.dataset.m === mode));
+    cells.forEach(c => {
+      let v, col, tcol;
+      if (mode === "seq") { v = SEQ_A; col = RA("#2251ff", .82); tcol = RC("--paper"); }
+      else if (mode === "tok") { v = TOK_A[c.ti === 0 ? c.k : c.ti === 1 ? 4 + c.k : 7 + c.k]; col = colOf(v); tcol = RC("--paper"); }
+      else { v = TURNS[c.ti].A; col = colOf(v); tcol = RC("--paper"); }
+      c.rect.setAttribute("fill", col);
+      c.rect.setAttribute("stroke", mode === "seq" ? RD("#1233b8") : "none");
+      c.rect.setAttribute("stroke-width", mode === "seq" ? 1.2 : 0);
+      c.valEl.setAttribute("fill", tcol);
+      c.valEl.textContent = (v > 0 ? "+" : "") + v.toFixed(2);
+    });
+    rTitle.textContent = MODES[mode].name;
+    // 折行绘制模式说明
+    svg.querySelectorAll(".rline").forEach(x => x.remove());
+    fillText(MODES[mode].desc, 17).forEach((ln, i) => {
+      const t = el("text", { x: rCol, y: 96 + i * 21, "font-size": 12, fill: RC("--ink-md"), "font-family": serif, class: "rline" });
+      t.textContent = ln;
+      svg.appendChild(t);
+    });
+  }
+
+  ctl.addEventListener("click", e => {
+    const b = e.target.closest("button[data-m]");
+    if (!b) return;
+    apply(b.dataset.m);
+  });
+
+  cells.forEach(c => {
+    c.g.addEventListener("click", e => {
+      const tokIdx = c.ti === 0 ? c.k : c.ti === 1 ? 4 + c.k : 7 + c.k;
+      const v = cur === "seq" ? SEQ_A : cur === "tok" ? TOK_A[tokIdx] : TURNS[c.ti].A;
+      U.showDrill({
+        title: `token y${c.ti + 1},${c.k + 1} · ${MODES[cur].name}`,
+        value: (v > 0 ? "+" : "") + v.toFixed(2),
+        sub: cur === "turn"
+          ? `与所在 turn 的全部 token 共享 A(i,t) = ${(v > 0 ? "+" : "") + v.toFixed(3)}（借自 §2 PRM 读数）——同一 turn 共享 A 即得 turn 级归因。`
+          : cur === "seq"
+            ? `整条序列共享同一个 A = +0.42——GSPO 默认粒度，匹配 outcome 级奖励。`
+            : `逐 token 定制的 advantage 位——GSPO-token 梯度结构允许的最细粒度。`,
+        source: "arXiv:2507.18071 §4.3（K4）· 演示数值为示意",
+        x: e.clientX, y: e.clientY,
+      });
+    });
+  });
+
+  apply("seq");
+  const io = new IntersectionObserver(es => {
+    es.forEach(en => { if (en.isIntersecting) { io.disconnect(); if (!REDUCE) { cells.forEach((c, i) => { c.g.style.opacity = 0; c.g.style.transition = "opacity .35s ease"; setTimeout(() => { c.g.style.opacity = 1; }, 60 * i + 200); }); } } });
+  }, { threshold: 0.15 });
+  io.observe(svg);
+})();
+
+</script>
+<script>
+// 主控 · 章节导航 / chips / 执行摘要仪表盘下钻 / ◆ 出处 / K 表渲染
+(() => {
+  /* ── 章节导航 ── */
+  const nav = document.getElementById("chap-nav");
+  const cover = document.getElementById("cover");
+  const links = [...nav.querySelectorAll("a[data-sec]")];
+  function onScroll() {
+    const past = cover.getBoundingClientRect().bottom < 40;
+    nav.classList.toggle("on", past);
+  }
+  document.addEventListener("scroll", onScroll, { passive: true });
+  onScroll();
+  const secIO = new IntersectionObserver(es => {
+    es.forEach(e => {
+      if (!e.isIntersecting) return;
+      const id = e.target.id;
+      links.forEach(a => a.classList.toggle("on", a.dataset.sec === id));
+    });
+  }, { rootMargin: "-38% 0px -55% 0px" });
+  links.forEach(a => {
+    const sec = document.getElementById(a.dataset.sec);
+    if (sec) secIO.observe(sec);
+  });
+
+  /* ── cover chips ── */
+  document.querySelectorAll("[data-goto]").forEach(b => {
+    b.addEventListener("click", () => {
+      const t = document.querySelector(b.dataset.goto);
+      if (t) t.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+    });
+  });
+
+  /* ── 执行摘要仪表盘下钻 ── */
+  const DRILLS = {
+    gap:    { title: "PRM / ORM 区分度", value: "19×", sub: "同一坏轨迹（只有第 2 步错）上，PRM 逐步评分的区分度是 ORM 的 19 倍。区分度 = 能分开'对的步'和'错的步'的能力。", source: "教材 Mini Agent Loop 实验（K1）" },
+    pp:     { title: "PRM 任务成功率增益", value: "+30pp", sub: "同等步数下，PRM 训练的任务成功率比 ORM 高约 30 个百分点。代价：每步都要评估——标注成本或再训一个打分模型。", source: "教材 Mini Agent Loop 实验（K1）" },
+    orm857: { title: "ORM 连坐的冤案", value: "−0.857", sub: "失败改判 −1 时，正确的第 1 步搜索拿到 −0.857 的惩罚——错怪好人。失败给 0 则是全员沉默（0 × γ = 0）。ORM 两种失败方式必居其一。", source: "教材 Mini Agent Loop 实验（K1）" },
+    orm0:   { title: "ORM 零信号", value: "0.000", sub: "失败时所有步骤的 credit 全是 0：0 乘以任何折扣仍是 0，零信号反向传播后每一步都'无信号'。做对的第一步和第 4 步的计算错误承担同样的 0。", source: "教材 Mini Agent Loop 实验（K1）" },
+    disc:   { title: "第 1 轮的反向折扣回报", value: "0.531", sub: "7 轮交互只有最后一轮有 reward 1.0、γ = 0.9 时，第 1 轮分到 0.9⁶ = 0.531。越早的步骤折扣越大——γ 取 0.9 系传统 RL 惯例而非消融。", source: "教材示例（K6）" },
+    igpo:   { title: "IGPO 的 turn reward", value: "+2.5", sub: "第 t 轮交互后模型对 ground-truth 答案的 log-prob 从 −4.0 升到 −1.5，增量 +2.5 即 turn 级 reward rᴵᴳ；被带偏则记负（示例 −1.2）。可直接进折扣累积，不需要 Monte Carlo 估值。", source: "教材转引 IGPO（K7）" },
+  };
+  document.querySelectorAll("#exec-dash .m").forEach(m => {
+    m.setAttribute("data-drill-keep", "");
+    m.addEventListener("click", e => {
+      const d = DRILLS[m.dataset.drill];
+      if (d) U.showDrill({ ...d, x: e.clientX, y: e.clientY });
+    });
+  });
+
+  /* ── ◆ 出处按钮 ── */
+  document.querySelectorAll("button.src[data-k]").forEach(b => {
+    b.setAttribute("data-drill-keep", "");
+    b.addEventListener("click", e => {
+      const s = window.SRC[b.dataset.k];
+      if (!s) return;
+      U.showDrill({ title: "出处 " + b.dataset.k.toUpperCase(), value: s.grade, sub: s.fact, source: s.cite, x: e.clientX, y: e.clientY });
+    });
+  });
+
+  /* ── K 表渲染 ── */
+  const list = document.getElementById("source-list");
+  if (list) {
+    const cls = { "论文一手": "grade-paper", "教材": "grade-text", "教材转引": "grade-relay", "推断": "grade-infer" };
+    Object.entries(window.SRC).forEach(([k, s]) => {
+      const row = document.createElement("div");
+      row.className = "src-row";
+      row.innerHTML = `<span class="s-fact"><span class="src-cat ${cls[s.grade] || ""}">${s.grade}</span> <b style="font-family:var(--mono);font-size:11px">${k.toUpperCase()}</b> · ${s.fact}</span>
+        <span class="s-cite">${s.cite}</span>`;
+      list.appendChild(row);
+    });
+  }
+})();
+
+</script>

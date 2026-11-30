@@ -1,4 +1,4 @@
-/* Shared skin for the standalone reports in static/reports/. Published as
+/* Shared skin for the report template. Published as
    /reports/report.css after PaperMod's theme-vars.css and header.css, so every
    color below resolves to the blog's own light/dark tokens. Report charts get
    their colors through report.js (RC/RD/RA), not through these variables. */
@@ -123,7 +123,7 @@ em {
     background: color-mix(in srgb, var(--theme) 92%, transparent);
 }
 
-/* Site header: report.js renders the PaperMod header markup, styled by the
+/* Site header: the report template emits PaperMod header markup, styled by the
    theme's header.css (bundled ahead of this file). These are the bits of
    PaperMod's global reset that header relies on. */
 #njx-bar {
