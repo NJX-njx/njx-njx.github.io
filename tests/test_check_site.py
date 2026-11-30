@@ -9,7 +9,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from check_site import (SITE, RSS_CONTENT, article_reader_errors, check_site, inspect_html, javascript_errors,
-                        page_contract_errors, rss_errors, search_errors)
+                        page_contract_errors, report_errors, rss_errors, search_errors)
 from site_html import Document
 
 
@@ -268,6 +268,17 @@ class SiteFixture(unittest.TestCase):
     def test_report_detail_is_not_an_rss_item(self):
         self.write("index.xml", self.feed("zh", SITE + "/reports/example/"))
         self.assert_error("report details must not be in RSS")
+
+    def test_report_companion_permalinks_come_from_hugo(self):
+        for page, prefix in zip(self.pages[:2], ("", "en/")):
+            old_path = f"{prefix}posts/example/"
+            new_path = f"{prefix}posts/renamed/"
+            self.write(new_path + "index.html", (self.root / (old_path + "index.html")).read_text())
+            self.write(old_path + "index.html", f'<link rel="canonical" href="/{new_path}">')
+            self.replace("reports/example/index.html", f'href="/{old_path}"', f'href="/{new_path}"')
+            page["url"] = SITE + "/" + new_path
+        documents, _ = inspect_html(self.root, SITE)
+        self.assertEqual([], report_errors(self.root, documents, SITE, self.pages, syntax=False))
 
     @unittest.skipUnless(shutil.which("node"), "Node is required for syntax validation")
     def test_script_syntax_and_non_executable_data(self):

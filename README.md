@@ -23,17 +23,24 @@ hugo server -D                            # http://localhost:1313, drafts includ
 
 ## Checks
 
-The same checks run on every pull request:
+From the repository root, run the same checks as CI:
 
 ```bash
-python -m unittest discover -s tests -v   # valid and failing checker fixtures
-python scripts/check_repo.py              # Git tracking and CI contract
-SITE_BUILD_CLOCK="$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
-hugo --gc --minify --clock "$SITE_BUILD_CLOCK"
-python scripts/check_posts.py --clock "$SITE_BUILD_CLOCK" --public public
-python scripts/check_site.py public --clock "$SITE_BUILD_CLOCK"
-node scripts/search_quality.mjs public    # existing bilingual ranking regression
+bash scripts/verify.sh
 ```
+
+To also run the search and report browser checks, install Playwright locally:
+
+```bash
+npm install --no-save --no-package-lock playwright
+npx playwright install chromium
+bash scripts/verify.sh --browser
+```
+
+With an existing Playwright installation, set `BLOG_PLAYWRIGHT_MODULE` to its
+module path. Set `BLOG_CHROME_PATH` to use a local Chrome executable. To open the
+site in DevTools for interactive debugging, run `hugo server` and use the
+local URL printed by Hugo.
 
 ## Writing
 

@@ -68,6 +68,9 @@ def inventory_errors(source):
                     for prefix in (b"public", b"resources/_gen"))):
             errors.append("tracked generated artifact: %r" %
                           path.decode("utf-8", errors="replace"))
+        if path.startswith(b"static/reports/") and path.endswith(b"/index.html"):
+            errors.append("report detail belongs in a Hugo content bundle: %r" %
+                          path.decode("utf-8", errors="replace"))
         if path == b"themes/PaperMod":
             theme.append((mode, stage))
     if theme != [(b"160000", b"0")]:
@@ -439,6 +442,11 @@ def workflow_errors(workflow):
 
 def check(source):
     errors = inventory_errors(source)
+    search_renderer = source / "assets/js/site-search.js"
+    if search_renderer.is_file():
+        search_source = search_renderer.read_text(encoding="utf-8")
+        if re.search(r'\b(?:innerHTML|outerHTML)\s*=(?!=)|\binsertAdjacentHTML\s*\(', search_source):
+            errors.append("assets/js/site-search.js: render index data with DOM nodes and textContent")
     try:
         workflow = load_workflow((source / ".github/workflows/hugo.yaml").read_text(encoding="utf-8"))
         errors.extend(workflow_errors(workflow))

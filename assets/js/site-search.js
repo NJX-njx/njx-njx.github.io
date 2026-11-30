@@ -4,60 +4,72 @@ import { createSearch, queryTokens } from './search-core.js';
 const searchBox = document.getElementById('searchbox');
 const searchInput = document.getElementById('searchInput');
 const searchResults = document.getElementById('searchResults');
+const searchStatus = document.getElementById('searchStatus');
 const noResultsText = searchBox.dataset.noResults;
-let search = null;
 
 async function init() {
-    try {
-        const response = await fetch(searchBox.dataset.index);
-        search = createSearch(await response.json(), Fuse);
-    } catch (error) {
-        console.error('Failed to load search index:', error);
-        return;
-    }
+    let search;
+    let pendingSearch;
+    let dismissed = false;
+    const showResults = () => render(search, searchInput.value);
 
-    let debounce = null;
     searchInput.addEventListener('input', () => {
-        clearTimeout(debounce);
-        debounce = setTimeout(() => render(searchInput.value), 150);
+        dismissed = false;
+        clearTimeout(pendingSearch);
+        if (search) pendingSearch = setTimeout(showResults, 150);
     });
     searchInput.addEventListener('keydown', (event) => {
         if (event.key === 'Escape') {
-            searchResults.innerHTML = '';
+            event.preventDefault();
+            dismissed = true;
+            clearTimeout(pendingSearch);
+            searchResults.replaceChildren();
+            searchStatus.textContent = '';
             searchInput.blur();
         }
     });
-    if (searchInput.value) render(searchInput.value);
-}
 
-function render(rawQuery) {
-    const query = rawQuery.trim();
-    if (!query) {
-        searchResults.innerHTML = '';
+    try {
+        const response = await fetch(searchBox.dataset.index);
+        if (!response.ok) throw new Error(`Search index HTTP ${response.status}`);
+        search = createSearch(await response.json(), Fuse);
+    } catch (error) {
+        console.error('Failed to load search index:', error);
+        searchInput.disabled = true;
+        searchStatus.textContent = searchBox.dataset.loadError;
         return;
     }
-    const results = search(query, 12);
-    searchResults.innerHTML = results.length
-        ? results.map((chunk) => renderResult(chunk, query)).join('')
-        : `<li class="no-results">${escapeHtml(noResultsText)}</li>`;
+
+    if (searchInput.value && !dismissed) showResults();
+}
+
+function render(search, rawQuery) {
+    const query = rawQuery.trim();
+    const results = query ? search(query, 12) : [];
+    searchResults.replaceChildren(...results.map(chunk => renderResult(chunk, query)));
+    searchStatus.textContent = query && !results.length ? noResultsText : '';
 }
 
 function renderResult(chunk, query) {
-    const section = chunk.section !== chunk.title
-        ? `<span class="section">${escapeHtml(chunk.section)}</span>`
-        : '';
-    const meta = [chunk.date, chunk.tags.slice(0, 4).join(' / ')].filter(Boolean).map(escapeHtml).join(' · ');
-    const url = chunk.anchor ? `${chunk.permalink}#${encodeURIComponent(chunk.anchor)}` : chunk.permalink;
-    return `
-        <li>
-            <a href="${escapeHtml(url)}">
-                <span class="title">${escapeHtml(chunk.title)}</span>
-                ${section}
-                <span class="summary">${snippet(chunk, query)}</span>
-                ${meta ? `<span class="meta">${meta}</span>` : ''}
-            </a>
-        </li>
-    `;
+    const item = document.createElement('li');
+    const link = document.createElement('a');
+    link.href = chunk.anchor ? `${chunk.permalink}#${encodeURIComponent(chunk.anchor)}` : chunk.permalink;
+    link.append(textSpan('title', chunk.title));
+    if (chunk.section !== chunk.title) link.append(textSpan('section', chunk.section));
+    const summary = textSpan('summary');
+    summary.append(...snippet(chunk, query));
+    link.append(summary);
+    const meta = [chunk.date, chunk.tags.slice(0, 4).join(' / ')].filter(Boolean).join(' · ');
+    if (meta) link.append(textSpan('meta', meta));
+    item.append(link);
+    return item;
+}
+
+function textSpan(className, text = '') {
+    const span = document.createElement('span');
+    span.className = className;
+    span.textContent = text;
+    return span;
 }
 
 function snippet(chunk, query) {
@@ -74,25 +86,19 @@ function snippet(chunk, query) {
         if (at >= 0) return highlight(text, at, at + needle.length - 1);
     }
     const compact = text.replace(/\s+/g, ' ').trim();
-    return escapeHtml(compact.length > 180 ? `${compact.slice(0, 180)}...` : compact);
+    return [compact.length > 180 ? `${compact.slice(0, 180)}...` : compact];
 }
 
 function highlight(text, start, end) {
     const from = Math.max(0, start - 70);
     const to = Math.min(text.length, end + 90);
+    const mark = document.createElement('mark');
+    mark.textContent = text.slice(start, end + 1);
     return [
-        escapeHtml((from > 0 ? '...' : '') + text.slice(from, start)),
-        `<mark>${escapeHtml(text.slice(start, end + 1))}</mark>`,
-        escapeHtml(text.slice(end + 1, to) + (to < text.length ? '...' : ''))
-    ].join('');
-}
-
-function escapeHtml(text) {
-    return String(text)
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;');
+        (from > 0 ? '...' : '') + text.slice(from, start),
+        mark,
+        text.slice(end + 1, to) + (to < text.length ? '...' : '')
+    ];
 }
 
 init();

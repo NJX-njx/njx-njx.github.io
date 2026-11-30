@@ -340,6 +340,19 @@ class InventoryTests(unittest.TestCase):
             self.git("add", "--", path)
         self.assertEqual(repo.inventory_errors(self.root), [])
 
+    def test_report_bundles_cannot_be_overwritten_by_static_details(self):
+        self.write("static/reports/sample/index.html")
+        self.git("add", "static/reports/sample/index.html")
+        self.assertIn("report detail belongs in a Hugo content bundle", "\n".join(repo.inventory_errors(self.root)))
+
+    def test_search_renderer_uses_dom_nodes_for_index_data(self):
+        path = "assets/js/site-search.js"
+        self.write(".github/workflows/hugo.yaml", WORKFLOW)
+        self.write(path, "element.textContent = row.title;")
+        self.assertEqual([], repo.check(self.root))
+        self.write(path, "element.innerHTML = row.title;")
+        self.assertIn("render index data with DOM nodes and textContent", "\n".join(repo.check(self.root)))
+
     def test_missing_or_vendored_theme_is_rejected(self):
         self.git("update-index", "--force-remove", "themes/PaperMod")
         self.assertTrue(any("gitlink" in error for error in repo.inventory_errors(self.root)))

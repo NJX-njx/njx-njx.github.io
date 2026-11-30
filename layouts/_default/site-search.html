@@ -20,12 +20,13 @@
     {{- end }}
 </header>
 
-<div id="searchbox" data-index="{{ "index.json" | relLangURL }}" data-no-results="{{ i18n "search_no_results" }}">
+<div id="searchbox" data-index="{{ "index.json" | relLangURL }}" data-no-results="{{ i18n "search_no_results" }}" data-load-error="{{ i18n "search_load_error" }}">
     <input id="searchInput" autofocus placeholder="{{ .Params.placeholder | default (printf "%s ↵" .Title) }}"
         aria-label="{{ i18n "search_input_label" }}" type="search" autocomplete="off" maxlength="64">
     <ul id="searchResults" aria-label="{{ i18n "search_results_label" }}"></ul>
+    <p id="searchStatus" role="status"></p>
 </div>
 
 <script src="{{ $js.RelPermalink }}" integrity="{{ $js.Data.Integrity }}" defer></script>
 
-{{- end }}{{/* end main */}}
+{{- end }}

@@ -10,6 +10,9 @@
 - id: search_no_results
   translation: "没有找到相关内容"
 
+- id: search_load_error
+  translation: "搜索索引暂时无法加载，请刷新页面重试。"
+
 - id: open_report
   translation: "打开报告"
 

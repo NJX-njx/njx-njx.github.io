@@ -10,6 +10,9 @@
 - id: search_no_results
   translation: "No results found"
 
+- id: search_load_error
+  translation: "The search index could not be loaded. Reload the page to try again."
+
 - id: open_report
   translation: "Open report"
 

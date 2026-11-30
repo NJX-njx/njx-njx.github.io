@@ -24,3 +24,33 @@ test('notes avoid successive and nested wide-figure obstacles', () => {
   assert.deepEqual(placeNotes([{anchor:100,height:80},{anchor:150,height:30}], [{top:120,bottom:200},{top:220,bottom:300}]), [312,404]);
   assert.deepEqual(placeNotes([{anchor:100,height:50}], [{top:80,bottom:500},{top:100,bottom:200}]), [512]);
 });
+
+test('note placement stays clear of earlier notes and wide figures in seeded cases', () => {
+  const seed = 0x4e4a58;
+  let state = seed;
+  const randomInt = max => {
+    state = (Math.imul(1664525, state) + 1013904223) >>> 0;
+    return state % max;
+  };
+  for (let run = 0; run < 750; run++) {
+    const gap = randomInt(32);
+    const notes = Array.from({ length: randomInt(12) + 1 }, () => ({
+      anchor: randomInt(1600), height: randomInt(500) + 1
+    })).sort((a, b) => a.anchor - b.anchor);
+    const obstacles = Array.from({ length: randomInt(18) }, () => {
+      const top = randomInt(2300);
+      return { top, bottom: top + randomInt(540) + 1 };
+    });
+    const positions = placeNotes(notes, obstacles, gap);
+    let previousBottom = -gap;
+    for (const [index, top] of positions.entries()) {
+      const bottom = top + notes[index].height;
+      const label = `seed ${seed}, case ${run}, note ${index}`;
+      assert.ok(top >= notes[index].anchor && top >= previousBottom + gap, label);
+      for (const obstacle of obstacles) {
+        assert.ok(bottom + gap <= obstacle.top || top >= obstacle.bottom + gap, label);
+      }
+      previousBottom = bottom;
+    }
+  }
+});

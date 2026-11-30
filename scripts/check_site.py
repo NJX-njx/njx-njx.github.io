@@ -184,13 +184,14 @@ def report_errors(public, documents, site, pages, syntax=True):
     reports = {local_target(public, p["url"]): p for p in pages
                if p["section"] == "reports" and p["kind"] == "page"}
     published = set(public.glob("reports/*/index.html")) | set(public.glob("en/reports/*/index.html"))
+    articles = {(p["key"], p["lang"]): p for p in pages if p["section"] == "posts" and p["kind"] == "page"}
     for unexpected in sorted(published - reports.keys()):
         errors.append(f"{unexpected.relative_to(public)}: published report has no Hugo source page")
     for asset in ("reports/report.css", "reports/report.js"):
         if reports and not (public / asset).is_file():
             errors.append(f"missing {asset}")
     for report, page in reports.items():
-        slug = report.parent.name
+        slug = Path(page["key"]).parent.name
         label = report.relative_to(public).as_posix()
         url = page["url"]
         if page["lang"] != "zh" or urlsplit(url).path != f"/reports/{slug}/":
@@ -226,12 +227,14 @@ def report_errors(public, documents, site, pages, syntax=True):
                      if n.tag == "a" and n.within(lambda parent: parent is headers[0])}
             if site + "/reports/" not in links:
                 errors.append(f"{label}: missing report listing link in site header")
-        for language in ("", "en/"):
-            post = public / f"{language}posts/{slug}/index.html"
+        for language in ("zh", "en"):
+            article = (articles.get((f"content/posts/{slug}.md", language)) or
+                       articles.get((f"content/posts/{slug}/index.md", language)))
+            post = local_target(public, article["url"]) if article else None
             if post not in documents:
-                errors.append(f"{label}: no companion page {post.relative_to(public)}")
+                errors.append(f"{label}: no companion article for {language}")
                 continue
-            post_url = page_url(public, post, site)
+            post_url = article["url"]
             if headers and post_url not in links:
                 errors.append(f"{label}: missing companion article link in site header: {post.relative_to(public)}")
             post_links = {normalized_url(value, post_url) for _, attr, value in documents[post].references() if attr == "href"}
