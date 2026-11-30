@@ -48,6 +48,7 @@ layouts/_default/           Layout overrides:
   _markup/render-passthrough.html      Build-time math rendering (KaTeX)
   _markup/render-passthrough.rss.xml   Same math rendering for RSS (MathML)
   _markup/render-link.rss.xml          Site links made absolute in RSS
+layouts/posts/single.html   Article layout with its own TOC and sidenotes (see docs/article-reader.md)
 layouts/partials/           header.html (theme header + page-level language
                             switch), social_icons.html (X logo), toc.html,
                             extend_head.html (KaTeX CSS on pages with math),
@@ -145,13 +146,14 @@ gh run list --limit 3
 
 ### Adding a blog post
 
-1. `hugo new posts/<kebab-case-slug>.md` (or copy an existing post).
-2. Frontmatter conventions: `date` in `+08:00`, lowercase `tags`, a
-   one-line `summary`, `draft: true` until ready.
+1. Run `hugo new content posts/<kebab-case-slug>.md`, then copy the draft as
+   `<kebab-case-slug>.en.md` so both files start with the same date.
+2. Use `date` in `+08:00` and lowercase `tags`. Fill in a one-line `summary`
+   in each draft before running the checks. Keep `draft: true` until ready.
 3. Keep `title` short — list cards should render on one line
    (~46 display units; CJK chars count ~2, ASCII ~1).
-4. Add the translation as `<kebab-case-slug>.en.md` (or `.md` if the original
-   is English). Keep `date`, `tags` and the heading structure identical;
+4. Use `.md` for Chinese and `.en.md` for English. Keep `date`, `tags` and
+   the heading structure identical;
    translate `title` and `summary`. Links to other posts point at the same
    language (`/posts/...` in Chinese, `/en/posts/...` in English); report
    links stay `/reports/<slug>/` because reports are Chinese-only.

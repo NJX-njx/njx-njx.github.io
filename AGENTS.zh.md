@@ -46,6 +46,7 @@ layouts/_default/           模板覆盖：
   _markup/render-passthrough.html      构建时渲染公式（KaTeX）
   _markup/render-passthrough.rss.xml   为 RSS 渲染同样的公式（MathML）
   _markup/render-link.rss.xml          将 RSS 中的站内链接改为绝对地址
+layouts/posts/single.html   文章布局，包含独立的目录与旁注（见 docs/article-reader.md）
 layouts/partials/           header.html（主题头部和当前页面的语言切换）、
                             social_icons.html（X 图标）、toc.html、
                             extend_head.html（含公式页面的 KaTeX CSS）、
@@ -137,12 +138,13 @@ gh run list --limit 3
 
 ### 添加博客文章
 
-1. 使用 `hugo new posts/<kebab-case-slug>.md`，也可以复制现有文章。
-2. Front matter 约定：`date` 使用 `+08:00` 时区，`tags` 使用小写，
-   `summary` 写成一行，准备发布之前保持 `draft: true`。
+1. 运行 `hugo new content posts/<kebab-case-slug>.md`，再复制草稿为
+   `<kebab-case-slug>.en.md`，让两份文件使用同一个日期。
+2. `date` 使用 `+08:00` 时区，`tags` 使用小写。运行检查前在两份草稿里各填写一行
+   `summary`。准备发布之前保持 `draft: true`。
 3. `title` 应简短，让列表卡片中的标题能显示在一行内。
    建议约 46 个显示单位：中日韩字符约计 2，ASCII 字符约计 1。
-4. 中文原文的译文使用 `<kebab-case-slug>.en.md`；如果原文是英文，中文译文使用 `.md`。
+4. 中文版使用 `.md`，英文版使用 `.en.md`。
    `date`、`tags` 和标题结构保持一致，翻译 `title` 与 `summary`。
    指向其他文章的链接使用相同语言的路径：中文为 `/posts/...`，英文为 `/en/posts/...`。
    报告链接统一保持 `/reports/<slug>/`，因为报告正文只有中文。
