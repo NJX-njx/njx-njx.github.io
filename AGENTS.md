@@ -61,9 +61,13 @@ assets/js/                  site-search.js (search page, bundled with js.Build),
                             toc-drawer.js, report.js (report theme helpers)
 assets/css/report.css       Report skin; published with report.js to /reports/
 scripts/                    search_quality.mjs (ranking test),
-                            check_posts.py (zh/en pairs in sync, summary length),
-                            check_site.py (links, anchors, search index, reports),
+                            check_posts.py (parsed bilingual sources + native publication),
+                            check_site.py (HTML/resources, reports, search, languages, RSS),
+                            check_repo.py (Git index + CI contracts),
+                            site_html.py (shared HTML inspection),
+                            requirements-checks.txt (pinned check dependencies),
                             adapt_report.py (fits a report into the blog theme)
+tests/                      Positive/negative source, artifact and CI fixtures
 static/reports/<slug>/      中文交互报告 HTML（依赖共享 report.css/report.js）
 static/blog-icon.png        Site logo + favicon source (avatar from cover art)
 static/favicon-16x16.png, favicon-32x32.png, apple-touch-icon.png,
@@ -79,22 +83,53 @@ static/blog-cover.jpg       OG share image
 # Setup (macOS)
 brew install hugo
 git submodule update --init --recursive
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r scripts/requirements-checks.txt
 
 # Develop
 hugo server -D                      # drafts visible
 hugo server                         # production content only
 
 # Build & check (CI runs the same steps on every pull request)
-hugo --gc --minify                  # output in public/
-python3 scripts/check_posts.py      # zh/en pairs in sync, summary length
-python3 scripts/check_site.py public    # links, anchors, search index, reports
-node scripts/search_quality.mjs public  # search ranking regression test
+python -m unittest discover -s tests -v
+python scripts/check_repo.py
+SITE_BUILD_CLOCK="$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
+hugo --gc --minify --clock "$SITE_BUILD_CLOCK"
+python scripts/check_posts.py --clock "$SITE_BUILD_CLOCK" --public public
+python scripts/check_site.py public --clock "$SITE_BUILD_CLOCK"
+node scripts/search_quality.mjs public
 
 # Deploy = push to main; then watch
 gh run list --limit 3
 ```
 
 ## Workflows
+
+### Maintaining checks
+
+- Check dependencies are pinned in `scripts/requirements-checks.txt`; Python
+  3.9+ is supported and CI selects 3.11. Use the same `SITE_BUILD_CLOCK` for
+  Hugo, source checks and generated-site checks.
+- Keep a valid fixture and a failing regression for each new rule. Parse YAML
+  and Markdown semantics; do not freeze key order, translated prose or full
+  HTML/CSS output snapshots.
+- Source pairing covers the full content tree. Headings/code/math/links stay
+  equivalent; title, summary, description and placeholder may translate, and
+  aliases use the corresponding language path. Inline code terms may reorder.
+- A future nondraft post needs explicit `scheduled: true`; this exemption
+  does not schedule a build. Drafts and expired pages are excluded using
+  native Hugo metadata and the shared clock.
+- Report startup uses one synchronous classic `/reports/report.js` in the
+  head after shared CSS and before drawing scripts. The adapter accepts
+  classic script attributes and skips JSON/module/external script bodies.
+  Validate it in temporary copies; CI must not rewrite tracked reports.
+- Generated checks inspect static DOM and references, not runtime-created
+  components. Keep browser verification for layout, keyboard focus, storage
+  failure and light/dark behavior.
+- Check Git tracking rather than rejecting ignored build directories on disk.
+  Keep workflow validation independent of step names and the exact Hugo release;
+  refactors outside its supported direct-command/gate subset need fixtures.
 
 ### Adding a blog post
 

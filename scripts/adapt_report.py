@@ -21,6 +21,8 @@ import pathlib
 import re
 import sys
 
+from site_html import Document
+
 SITE = "https://njx-njx.github.io"
 NEUTRAL = ["--paper", "--paper-hi", "--ink", "--ink-md", "--ink-lo", "--line", "--line-lo"]
 NEUTRALIZED_ACCENTS = {"--red", "--red-hi", "--blue"}  # report.css maps these to the blog's text color
@@ -43,7 +45,7 @@ def lighten(value):
 
 
 def root_variables(page):
-    css = "\n".join(re.findall(r"<style>(.*?)</style>", page, re.S))
+    css = "\n".join(node.text for node in Document(page).nodes if node.tag == "style")
     variables = {}
     for block in re.findall(r":root\s*\{(.*?)\}", css, re.S):
         for name, value in re.findall(rf"(--[\w-]+)\s*:\s*({HEX})\b", block):
@@ -76,6 +78,9 @@ def theme_scripts(page, neutral):
         return f"RA({ref(value)}, ({match.group(4)}))"
 
     def script(match):
+        node = Document(match.group(1)).nodes[0]
+        if not node.classic_script or node.attrs.get("src"):
+            return match.group(0)
         code = match.group(2)
         code = re.sub(r"`rgba\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*\$\{([^{}]+)\}\s*\)`", rgba_template, code)
         code = re.sub(r"([\"'`])rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*([\d.]+)\s*)?\)\1", rgba_literal, code)
@@ -83,7 +88,8 @@ def theme_scripts(page, neutral):
         code = re.sub(r"'[^'\n]*et-book[^'\n]*'", 'RS("--serif")', code)
         return match.group(1) + code + match.group(3)
 
-    return re.sub(r"(<script>)(.*?)(</script>)", script, page, flags=re.S)
+    return re.sub(r"""(<script\b(?:[^>'"]|'[^']*'|"[^"]*")*>)(.*?)(</script\s*>)""",
+                  script, page, flags=re.S | re.I)
 
 
 def head_block(page, variables, slug):
@@ -125,11 +131,14 @@ def adapt(path):
     variables = root_variables(page)
     neutral = {value: name for name, value in variables.items() if name in NEUTRAL}
     page = theme_scripts(page, neutral)
-    page = page.replace("</head>", head_block(page, variables, slug) + "</head>", 1)
+    closing = page.index("</head>")
+    separator = "" if page[:closing].endswith("\n") else "\n"
+    page = page[:closing] + separator + head_block(page, variables, slug) + page[closing:]
     if 'id="njx-bar"' not in page:
         page = re.sub(r"(<body[^>]*>)", r'\1\n<header id="njx-bar"></header>', page, count=1)
     path.write_text(page, encoding="utf-8")
-    code = "".join(re.findall(r"<script>(.*?)</script>", page, re.S))
+    code = "".join(node.text for node in Document(page).scripts
+                   if node.classic_script and not node.attrs.get("src"))
     raw_hex = len(re.findall(rf"(?<!RD\()(?<!RA\()[\"']{HEX}[\"']", code))
     raw_rgba = len(re.findall(r"rgba?\(", code))
     print(f"{slug}: {len(page) // 1024} KB, unconverted colors in scripts: {raw_hex} hex, {raw_rgba} rgba")

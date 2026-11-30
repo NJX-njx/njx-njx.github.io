@@ -5,4 +5,5 @@ summary: "搜索文章"
 description: "搜索 Njx'Log 的全部文章"
 ShowShareButtons: false
 searchHidden: true
+hiddenInRss: true
 ---
