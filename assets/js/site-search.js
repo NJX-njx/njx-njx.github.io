@@ -47,7 +47,7 @@ function renderResult(chunk, query) {
         ? `<span class="section">${escapeHtml(chunk.section)}</span>`
         : '';
     const meta = [chunk.date, chunk.tags.slice(0, 4).join(' / ')].filter(Boolean).map(escapeHtml).join(' · ');
-    const url = chunk.anchor ? `${chunk.permalink}#${chunk.anchor}` : chunk.permalink;
+    const url = chunk.anchor ? `${chunk.permalink}#${encodeURIComponent(chunk.anchor)}` : chunk.permalink;
     return `
         <li>
             <a href="${escapeHtml(url)}">

@@ -1,19 +1,5 @@
-{{- define "partials/inline/search-text.html" -}}
-  {{- /* Math is indexed as its TeX source; rendering it would emit MathML and HTML copies of every formula. */}}
-  {{- $code := "\x60$1\x60" -}}
-  {{- $md := . | replaceRE `(?s)\$\$(.+?)\$\$` $code | replaceRE `\$([^$\n]+?)\$` $code -}}
-  {{- return trim ($md | markdownify | plainify | htmlUnescape) " \t\r\n" -}}
-{{- end -}}
-
-{{- define "partials/inline/search-record.html" -}}
-  {{- $text := partial "inline/search-text.html" .content -}}
-  {{- $record := "" -}}
-  {{- if $text -}}
-    {{- $record = merge .base (dict "section" .section "anchor" .anchor "content" $text) -}}
-  {{- end -}}
-  {{- return $record -}}
-{{- end -}}
-
+{{- /* Goldmark emits headings with quoted attributes. Read their IDs from the rendered HTML. */ -}}
+{{- $headingTag := `(?s)<h[1-6](?: [\w:-]+="[^"]*")*? id="([^"]+)"(?: [\w:-]+="[^"]*")*>(.*?)</h[1-6]>` -}}
 {{- $index := slice -}}
 {{- range site.RegularPages -}}
   {{- if and (not .Params.searchHidden) (ne .Layout `archives`) (ne .Layout `search`) (ne .Layout `site-search`) -}}
@@ -33,23 +19,19 @@
       "tags" $tags
       "date" $date
     -}}
-    {{- $section := $page.Title -}}
-    {{- $anchor := "" -}}
-    {{- $content := "" -}}
-    {{- range split $page.RawContent "\n" -}}
-      {{- if findRE `^#{1,6}\s+.+` . -}}
-        {{- with partial "inline/search-record.html" (dict "base" $base "section" $section "anchor" $anchor "content" $content) -}}
-          {{- $index = $index | append . -}}
-        {{- end -}}
-        {{- $section = trim (. | replaceRE `^#{1,6}\s+` "" | replaceRE `\s+\{#[-A-Za-z0-9_]+\}\s*$` "" | replaceRE "`" "" | replaceRE `\[(.*?)\]\(.*?\)` "$1" | replaceRE `[*_~]` "" | htmlUnescape) " \t\r\n" -}}
-        {{- $anchor = $section | anchorize -}}
-        {{- $content = "" -}}
-      {{- else -}}
-        {{- $content = printf "%s\n%s" $content . -}}
+    {{- $rendered := $page.Content | replaceRE `(?s)<!--.*?-->` "" | replaceRE `(?is)<(?:script|style)\b[^>]*>.*?</(?:script|style)>` "" -}}
+    {{- $headings := findRESubmatch $headingTag $rendered -}}
+    {{- range $i, $body := split (replaceRE $headingTag "\x00" $rendered) "\x00" -}}
+      {{- $section := $page.Title -}}
+      {{- $anchor := "" -}}
+      {{- if $i -}}
+        {{- $heading := index $headings (sub $i 1) -}}
+        {{- $anchor = index $heading 1 | htmlUnescape -}}
+        {{- $section = index $heading 2 | plainify | htmlUnescape | strings.TrimSpace -}}
       {{- end -}}
-    {{- end -}}
-    {{- with partial "inline/search-record.html" (dict "base" $base "section" $section "anchor" $anchor "content" $content) -}}
-      {{- $index = $index | append . -}}
+      {{- with $body | plainify | htmlUnescape | strings.TrimSpace -}}
+        {{- $index = $index | append (merge $base (dict "section" $section "anchor" $anchor "content" .)) -}}
+      {{- end -}}
     {{- end -}}
   {{- end -}}
 {{- end -}}
