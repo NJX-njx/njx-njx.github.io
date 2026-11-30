@@ -1,0 +1,68 @@
+/* Article pages only. PaperMod still owns the rest of the website.
+   Reading mechanisms reference tfrere/research-article-template (5313a101). */
+.main:has(> .article-reader) { max-width: calc(var(--main-width) + 2 * 230px + 2 * 32px + var(--gap) * 2); }
+.article-reader { --reader-note-width: 230px; --reader-gap: 32px; display: grid; grid-template-columns: [toc] 230px [prose] minmax(0, var(--main-width)) [notes] 230px; gap: var(--reader-gap); align-items: start; }
+.article-reader > .post-single { grid-column: prose; min-width: 0; }
+.article-reader:not([data-has-toc]) { display: block; max-width: var(--main-width); margin-inline: auto; }
+.article-reader .article-content { position: relative; min-width: 0; }
+.article-reader .article-toc-host { grid-column: toc; position: sticky; top: 32px; margin-top: 24px; min-width: 0; }
+.article-reader .article-toc { border: 0; padding: 0; font-size: 14px; background: transparent; }
+.article-reader .article-toc > summary { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; padding: 0 0 12px; color: var(--secondary); }
+.article-reader .article-toc > summary::-webkit-details-marker { display: none; }
+.article-reader .article-toc > summary::marker { content: ''; }
+.article-reader .article-toc-title { font-size: 12px; letter-spacing: .08em; font-weight: 700; text-transform: uppercase; }
+.article-reader .article-toc-time { font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.article-reader .article-toc-scroll { max-height: calc(100vh - 100px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; padding: 4px 6px 10px 0; }
+.article-reader .article-toc-list { position: relative; padding-left: 14px; }
+.article-reader .article-toc ol { list-style: none; margin: 0; padding: 0; counter-reset: article-section; }
+.article-reader .article-toc li { counter-increment: article-section; margin: 0; }
+.article-reader .article-toc li > a::before { content: counters(article-section, '.') ' '; font-variant-numeric: tabular-nums; }
+.article-reader .article-toc a { display: block; padding: 6px 0; font-size: 14px; line-height: 1.45; color: var(--secondary); text-decoration: none; overflow-wrap: anywhere; box-shadow: none; }
+.article-reader .article-toc ol ol a { padding-left: 16px; font-size: 13px; }
+.article-reader .article-toc ol ol ol a { padding-left: 28px; }
+.article-reader .article-toc a:hover, .article-reader .article-toc a[aria-current] { color: var(--primary); }
+.article-reader .article-toc a[aria-current] { font-weight: 700; }
+.article-reader .article-toc li.is-read > a { opacity: .65; }
+.article-reader .article-toc a:focus-visible, .article-reader .article-toc summary:focus-visible { outline: 2px solid var(--primary); outline-offset: 3px; }
+.article-reader.is-enhanced .article-toc li > ol { display: none; }
+.article-reader.is-enhanced .article-toc li.is-current-path > ol, .article-reader.is-enhanced .article-toc[data-expanded="true"] li > ol { display: block; }
+.article-reader .article-toc-track, .article-reader .article-toc-fill, .article-reader .article-toc-indicator { position: absolute; top: 0; left: 0; pointer-events: none; }
+.article-reader .article-toc-track { bottom: 0; width: 1px; background: var(--border); }
+.article-reader .article-toc-fill { width: 1px; background: var(--secondary); height: 0; }
+.article-reader .article-toc-indicator { width: 3px; left: -1px; border-radius: 2px; background: var(--primary); height: 0; transition: transform .15s ease, height .15s ease; }
+.article-reader .article-note { color: var(--secondary); font-size: 14px; line-height: 1.55; margin-block: 12px 24px; overflow-wrap: anywhere; }
+.article-reader .article-note > :last-child { margin-bottom: 0; }
+.article-reader .article-note-ref { font-size: .75em; vertical-align: super; }
+.article-reader .article-note-ref a { padding-inline: 3px; }
+.article-reader .article-note-back { font-size: 12px; }
+@media (min-width: 1280px) {
+  .article-reader .is-margin-note { position: absolute; left: calc(100% + var(--reader-gap)); top: var(--reader-note-top, 0px); width: var(--reader-note-width); margin: 0; padding: 6px 0 0; border-top: 1px solid var(--border); color: var(--secondary); font-size: 14px; line-height: 1.55; list-style: none; }
+  .article-reader .is-margin-note::before { content: attr(data-note-label); display: block; margin-bottom: 4px; font-size: 12px; font-weight: 600; }
+  .article-reader .is-margin-note > :last-child { margin-bottom: 0; }
+  .article-reader .native-footnotes-in-margin .footnotes, .article-reader .native-footnotes-in-margin .footnotes > ol { display: contents; }
+  .article-reader .native-footnotes-in-margin .footnotes > hr { display: none; }
+}
+@media (max-width: 1279px) and (min-width: 1101px) {
+  .article-reader { grid-template-columns: [toc] 200px [prose] minmax(0, var(--main-width)); }
+  .main:has(> .article-reader) { max-width: calc(var(--main-width) + 200px + 32px + var(--gap) * 2); }
+}
+@media (max-width: 1100px) {
+  .main:has(> .article-reader) { max-width: calc(var(--main-width) + var(--gap) * 2); }
+  .article-reader { display: block; }
+  .article-reader .article-toc-host { position: static; margin: 0 0 24px; }
+  .article-reader .article-toc { background: var(--entry); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 16px; }
+  .article-reader .article-toc-scroll { max-height: 55vh; }
+  .article-reader.is-enhanced .article-toc-host { position: fixed; bottom: 18px; left: 14px; top: auto; width: min(340px, calc(100vw - 28px)); z-index: 30; margin: 0; }
+  .article-reader.is-enhanced .article-toc:not([open]) { width: fit-content; }
+  .article-reader.is-enhanced .article-toc:not([open]) > summary { padding: 0; }
+  .article-reader.is-enhanced .article-toc[open] > summary { padding-bottom: 12px; }
+}
+@media (prefers-reduced-motion: reduce) { .article-reader .article-toc-indicator { transition: none; } }
+@media print {
+  .article-reader { display: block; }
+  .article-reader .article-toc-host { display: none; }
+  .article-reader .is-margin-note { position: static !important; width: auto; margin-block: 12px 24px; }
+  .article-reader .native-footnotes-in-margin .footnotes { display: block; }
+  .article-reader .native-footnotes-in-margin .footnotes > ol { display: block; }
+  .article-reader .article-content { min-height: 0 !important; }
+}

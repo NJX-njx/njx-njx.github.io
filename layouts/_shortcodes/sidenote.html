@@ -1,0 +1,11 @@
+{{- $id := .Get "id" -}}
+{{- if not (findRE `^[A-Za-z][A-Za-z0-9_-]*$` $id) }}{{ errorf "sidenote needs an explicit unique id at %s" .Position }}{{ end -}}
+{{- $label := .Get "label" | default $id -}}
+{{- $reference := .Get "ref" | default (printf "article-note-ref-%s" $id) -}}
+<div class="article-note-unit">
+  {{ if not (.Get "ref") }}<sup class="article-note-ref"><a id="{{ $reference }}" href="#article-note-{{ $id }}" data-article-note-link>{{ $label }}</a></sup>{{ end }}
+  <aside class="article-note" id="article-note-{{ $id }}" role="note" data-article-note-ref="{{ $reference }}" data-note-label="{{ $label }}">
+    {{ .Inner | .Page.RenderString (dict "display" "block") }}
+    <a class="article-note-back" href="#{{ $reference }}" data-article-note-link>{{ $label }} ↩</a>
+  </aside>
+</div>

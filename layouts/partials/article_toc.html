@@ -1,0 +1,15 @@
+{{- $english := eq .Language.Lang "en" -}}
+{{- $start := 4 }}{{ range .Fragments.HeadingsMap }}{{ if and (ge .Level 2) (le .Level 4) }}{{ $start = math.Min $start .Level }}{{ end }}{{ end -}}
+<aside class="article-toc-host" aria-label="{{ i18n "toc" }}">
+  <details class="article-toc" data-article-toc data-total-minutes="{{ .ReadingTime }}" data-expanded="{{ if .Param "tocExpanded" }}true{{ else }}false{{ end }}" open>
+    <summary><span class="article-toc-title">{{ if $english }}Contents{{ else }}目录{{ end }}</span><span class="article-toc-time" data-reader-time>{{ if $english }}~{{ .ReadingTime }} min read{{ else }}约 {{ .ReadingTime }} 分钟{{ end }}</span></summary>
+    <div class="article-toc-scroll" data-reader-scroll>
+      <div class="article-toc-list" data-reader-list>
+        <span class="article-toc-track" aria-hidden="true"></span>
+        <span class="article-toc-fill" data-reader-fill aria-hidden="true"></span>
+        <span class="article-toc-indicator" data-reader-indicator aria-hidden="true"></span>
+        {{ .Fragments.ToHTML (int $start) 4 true }}
+      </div>
+    </div>
+  </details>
+</aside>

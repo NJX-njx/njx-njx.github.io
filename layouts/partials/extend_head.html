@@ -4,3 +4,9 @@
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.25/dist/katex.min.css"
   integrity="sha384-WcoG4HRXMzYzfCgiyfrySxx90XSl2rxY5mnVY5TwtWE6KLrArNKn0T/mOgNL0Mmi" crossorigin="anonymous">
 {{- end }}
+{{- if and .IsPage (eq .Section "posts") }}
+{{- $readerCSS := resources.Get "css/article-reader.css" | minify | fingerprint }}
+<link rel="stylesheet" href="{{ $readerCSS.RelPermalink }}" integrity="{{ $readerCSS.Data.Integrity }}">
+{{- $readerJS := resources.Get "js/article-reader.js" | js.Build (dict "minify" true "target" "es2020") | fingerprint }}
+<script src="{{ $readerJS.RelPermalink }}" integrity="{{ $readerJS.Data.Integrity }}" defer></script>
+{{- end }}
