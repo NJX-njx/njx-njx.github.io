@@ -79,6 +79,16 @@ static/blog-cover.jpg       OG share image
 .github/copilot-instructions.md  Pointer to this file (do not duplicate content there)
 ```
 
+## Project Skills
+
+Repository-local authoring skills live in `.agents/skills/` and are versioned with this project:
+
+- `njx-writing`: Article drafts, revisions, translations and content structure.
+- `njx-figure`: Technical diagrams, scientific plots, captions and export quality.
+- `njx-interactive`: Animated figures, parameter controls and interactive demonstrations.
+
+These are evolving authoring guides. Choose a structure suited to the content; articles and reports retain their own templates and organization.
+
 ## Common Commands
 
 ```bash

@@ -77,6 +77,16 @@ static/blog-cover.jpg       OG 分享图片
 .github/copilot-instructions.md  指向 AGENTS.md 的入口，不要在其中重复维护规则
 ```
 
+## 项目内 Skills
+
+项目内的创作 skills 放在 `.agents/skills/` 中，与本仓库一起进行版本管理：
+
+- `njx-writing`：文章起草、修改、翻译与内容结构组织。
+- `njx-figure`：技术示意图、科学图表、图注和导出质量。
+- `njx-interactive`：图形动效、参数控件和交互演示。
+
+这些是持续调整的创作指导。结构按内容需要选择，文章和报告保留各自的模板及组织方式。
+
 ## 常用命令
 
 ```bash
