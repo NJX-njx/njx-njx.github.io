@@ -1,5 +1,5 @@
 # Builds and checks every pull request; deploys main to GitHub Pages.
-name: Build and deploy
+name: CI
 
 on:
   push:
@@ -25,7 +25,7 @@ jobs:
       cancel-in-progress: true
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           submodules: recursive
           fetch-depth: 0 # enableGitInfo reads each page's last commit
@@ -37,12 +37,12 @@ jobs:
           extended: true
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 22
 
       - name: Setup Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.11"
 
@@ -59,10 +59,7 @@ jobs:
         run: echo "SITE_BUILD_CLOCK=$(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_ENV"
 
       - name: Build
-        env:
-          HUGO_ENVIRONMENT: production
-          HUGO_ENV: production
-        run: hugo --gc --minify --baseURL "https://njx-njx.github.io/" --clock "$SITE_BUILD_CLOCK"
+        run: hugo --environment production --gc --minify --clock "$SITE_BUILD_CLOCK"
 
       - name: Check posts
         run: python3 scripts/check_posts.py --clock "$SITE_BUILD_CLOCK" --public public --source .
@@ -75,9 +72,10 @@ jobs:
 
       - name: Upload artifact
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v5
         with:
           path: ./public
+          include-hidden-files: true # Preserve generated dot-paths when upgrading from v3.
 
   deploy:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
@@ -96,4 +94,4 @@ jobs:
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5

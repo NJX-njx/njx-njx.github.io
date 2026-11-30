@@ -1,4 +1,8 @@
-# Copilot Instructions for Njx'Log
+# Instructions
 
-Follow [AGENTS.md](../AGENTS.md) at the repository root. It is the single
-source of truth for repository layout, conventions, workflows, and hard rules.
+Read [AGENTS.md](../AGENTS.md) before changing this repository. Keep shared
+repository rules there rather than duplicating them here.
+
+For article layout, TOC or sidenote changes, also read
+[article-reader.md](../docs/article-reader.md) for the component boundaries
+and validation requirements.
