@@ -1,0 +1,2 @@
+{{- /* Search needs one copy of the TeX, without the KaTeX HTML and MathML. */ -}}
+{{- printf "<code>%s</code>" (.Inner | htmlEscape) -}}

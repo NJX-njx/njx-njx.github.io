@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
-from urllib.parse import unquote, urljoin, urlsplit
+from urllib.parse import quote, unquote, urljoin, urlsplit
 import xml.etree.ElementTree as ET
 
 import yaml
@@ -143,7 +143,7 @@ def search_errors(public, documents, site, pages=()):
                 errors.append(f"{label}: duplicate page/anchor record")
             seen.add(key)
             indexed.add(normalized_url(url, site))
-            address = url + ("#" + record["anchor"] if record["anchor"] else "")
+            address = url + ("#" + quote(record["anchor"], safe="") if record["anchor"] else "")
             errors.extend(f"{label}: {error}" for error in
                           reference_errors(public, documents, site + "/", address, site))
         for page in pages:

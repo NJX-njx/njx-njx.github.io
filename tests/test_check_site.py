@@ -2,6 +2,7 @@
 from pathlib import Path
 import json
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -464,6 +465,77 @@ class ArticleReaderChecks(unittest.TestCase):
         self.pages[0]["url"] = SITE + "/journal/renamed/"
         self.assertEqual([], self.errors(extra={"index.html": '<template>' + self.html + '</template>'
                                               '<script>const example = "data-article-reader";</script>'}))
+
+
+class SearchIndexBuildTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("hugo"), "Hugo is required for the search index fixture")
+    def test_search_chunks_follow_rendered_headings(self):
+        source = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as temporary:
+            site = Path(temporary)
+            shutil.copyfile(source / "hugo.yaml", site / "hugo.yaml")
+            shutil.copytree(source / "assets", site / "assets")
+            for directory in ("i18n", "layouts", "themes"):
+                (site / directory).symlink_to(source / directory, target_is_directory=True)
+            posts = site / "content/posts"
+            posts.mkdir(parents=True)
+            content = '''---
+title: Search fixture
+summary: Search fixture summary
+---
+
+Intro text.
+
+## Repeated
+
+Only in the first section.
+
+## Repeated
+
+Only in the second section.
+
+## **Custom** heading {class="example" id="explicit%2F"}
+
+One TeX source: \\(x<3\\).
+
+```markdown
+## Code example heading
+<h2 id="code-example">Literal HTML</h2>
+```
+
+{{< rawhtml >}}<script>const example = '<h2 id="script-example">Ignore this</h2>';</script>{{< /rawhtml >}}
+
+下划线标题
+----------
+
+The final chunk.
+'''
+            for name in ("fixture.md", "fixture.en.md"):
+                (posts / name).write_text(content, encoding="utf-8")
+            result = subprocess.run(
+                ["hugo", "--source", str(site), "--enableGitInfo=false", "--minify"],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(0, result.returncode, result.stderr)
+
+            public = site / "public"
+            for prefix in ("", "en/"):
+                with self.subTest(prefix=prefix):
+                    output = public / prefix
+                    rows = json.loads((output / "index.json").read_text(encoding="utf-8"))
+                    html = Document((output / "posts/fixture/index.html").read_text(encoding="utf-8"))
+                    headings = [n.attrs["id"] for n in html.nodes if n.tag == "h2" and
+                                n.within(lambda p: "data-article-content" in p.attrs)]
+                    self.assertEqual(["repeated", "repeated-1", "explicit%2F", "下划线标题"], headings)
+                    self.assertEqual([""] + headings, [row["anchor"] for row in rows])
+                    self.assertEqual("Only in the first section.", rows[1]["content"])
+                    self.assertEqual("Only in the second section.", rows[2]["content"])
+                    self.assertEqual("Custom heading", rows[3]["section"])
+                    self.assertEqual(1, rows[3]["content"].count("x<3"))
+                    self.assertIn('## Code example heading', rows[3]["content"])
+                    self.assertEqual("The final chunk.", rows[4]["content"])
+                    self.assertTrue(any(n.tag == "math" for n in html.nodes))
+            self.assertEqual([], search_errors(public, {}, SITE))
 
 
 if __name__ == "__main__":

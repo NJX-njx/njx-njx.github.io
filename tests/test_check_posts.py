@@ -3,11 +3,14 @@ import contextlib
 import csv
 import io
 import pathlib
+import shutil
 import subprocess
 import tempfile
 import unittest
 from datetime import datetime, timezone
 from unittest.mock import patch
+
+import yaml
 
 from scripts import check_posts as checks
 
@@ -48,6 +51,32 @@ class FixtureMixin:
 
 
 class SourceFixtures(FixtureMixin, unittest.TestCase):
+    @unittest.skipUnless(shutil.which("hugo"), "Hugo is required for the scaffold fixture")
+    def test_new_bilingual_draft_with_filled_summaries(self):
+        source = pathlib.Path(__file__).resolve().parents[1]
+        shutil.copytree(source / "archetypes", self.repo / "archetypes")
+        (self.repo / "hugo.yaml").write_text("defaultContentLanguage: zh\nlanguages: {zh: {}, en: {}}\n")
+        (self.content / "posts").mkdir()
+        result = subprocess.run(
+            ["hugo", "new", "content", "posts/example.md", "--source", str(self.repo)],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(0, result.returncode, result.stderr)
+        zh = self.content / "posts/example.md"
+        en = zh.with_name("example.en.md")
+        shutil.copyfile(zh, en)
+
+        for path, summary in ((zh, "草稿摘要"), (en, "Draft summary")):
+            with self.subTest(path=path.name):
+                text = path.read_text(encoding="utf-8")
+                front, body = checks.parse_front_matter(text)
+                self.assertIs(front["draft"], True)
+                self.assertEqual("", front["summary"])
+                front["summary"] = summary
+                yaml_text = yaml.safe_dump(front, allow_unicode=True)
+                path.write_text(f"---\n{yaml_text}---\n{body}", encoding="utf-8")
+        self.assertEqual([], self.validate()[1])
+
     def test_hugo_boolean_spelling_does_not_turn_tags_into_booleans(self):
         front = f"title: Post\ndate: {PAST}\nsummary: Short\ndraft: false\ntags: [on, off, yes, no]"
         self.pair(zh=front, en=front)
@@ -295,7 +324,6 @@ class PublicationFixtures(FixtureMixin, unittest.TestCase):
         self.assertEqual(1, result)
 
     def test_real_hugo_inherited_draft_publication(self):
-        import shutil
         executable = shutil.which("hugo")
         if not executable:
             self.skipTest("Hugo is required for the native cascade fixture")
