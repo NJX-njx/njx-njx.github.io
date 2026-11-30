@@ -1,6 +1,4 @@
-// Loaded synchronously in each report's <head>, after /reports/report.css and
-// before the report's own scripts, so the theme is set and RC/RD exist by the
-// time the charts build their palettes. Published as /reports/report.js.
+// Charts read these theme colors synchronously at startup.
 (function () {
     const root = document.documentElement;
     let saved;
@@ -25,19 +23,15 @@
         return probe.fillStyle;
     }
 
-    // Raw value of a report.css custom property, e.g. the --serif font stack.
     window.RS = function (name) {
         return getComputedStyle(root).getPropertyValue(name).trim();
     };
 
-    // Neutral report tokens (--paper, --ink, --line, ...) resolved from CSS, so
-    // charts draw with the blog's colors for the current theme.
     window.RC = function (name) {
         return toHex(window.RS(name));
     };
 
-    // Fixed palette colors keep their hue; on dark paper they are mixed toward
-    // white so lines and labels keep their contrast.
+    // Mix fixed colors toward white for contrast on dark backgrounds.
     window.RD = function (hex) {
         if (!dark) return hex;
         const value = parseInt(toHex(hex).slice(1), 16);
@@ -46,7 +40,6 @@
         return `#${channels.map((channel) => channel.toString(16).padStart(2, '0')).join('')}`;
     };
 
-    // Translucent variant of either kind: RA("--ink", 0.3) or RA("#2251ff", 0.1).
     window.RA = function (color, alpha) {
         const value = parseInt((color.startsWith('--') ? window.RC(color) : window.RD(color)).slice(1), 16);
         return `rgba(${value >> 16},${(value >> 8) & 255},${value & 255},${alpha})`;
@@ -54,8 +47,6 @@
 
     function initHeader() {
         const bar = document.getElementById('njx-bar');
-        // Charts are drawn with the colors resolved at load time, so a theme
-        // change needs a fresh render.
         bar.querySelector('.theme-toggle').addEventListener('click', () => {
             const next = dark ? 'light' : 'dark';
             const url = new URL(location.href);
@@ -64,7 +55,7 @@
                 if (localStorage.getItem('pref-theme') !== next) throw new Error('主题未保存');
                 url.searchParams.delete('report-theme');
             } catch (_) {
-                // 图表配色在加载时计算。存储不可用时以页面参数重载，避免只切正文颜色。
+                // Keep the chosen theme across the reload when storage is blocked.
                 url.searchParams.set('report-theme', next);
             }
             if (url.href === location.href) location.reload();

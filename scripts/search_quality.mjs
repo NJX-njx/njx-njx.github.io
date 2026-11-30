@@ -1,6 +1,4 @@
-// Ranking regression test for the site search.
 // Usage: node scripts/search_quality.mjs [public-dir]   (run after `hugo`)
-// Each query must find its expected post within the top 3 results.
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';

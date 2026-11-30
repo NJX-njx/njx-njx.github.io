@@ -5,20 +5,20 @@
    ═══════════════════════════════════════════════════════════ */
 :root {
   --paper: #f9fbf7;
-  --paper-hi: #eff4ea;      /* panel */
-  --ink: #15211a;           /* deep navy */
+  --paper-hi: #eff4ea;
+  --ink: #15211a;
   --ink-md: #43544a;
   --ink-lo: #87958c;
   --line: #d8e2d9;
   --line-lo: #edf3ed;
-  --red: #1c7a4b;           /* LEGACY ACCENT SLOT → electric blue */
+  --red: #1c7a4b;
   --red-hi: #115c36;
-  --blue: #115c36;          /* deep blue (links, secondary emphasis) */
-  --blue-soft: #79c49e;     /* light blue (tertiary series) */
+  --blue: #115c36;
+  --blue-soft: #79c49e;
   --copper: #b07a10;
   --green: #008a6d;
   --gold: #b07a10;
-  --neg: #b42318;           /* semantic negative — declines, risk, missing */
+  --neg: #b42318;
   --serif: "et-book", "Iowan Old Style", Palatino, "Palatino Linotype", "Book Antiqua", Georgia, serif;
   --sans: "et-book", "Iowan Old Style", Palatino, "Palatino Linotype", "Book Antiqua", Georgia, serif;
   --mono: Menlo, Consolas, "SF Mono", "Liberation Mono", "DejaVu Sans Mono", ui-monospace, monospace;
@@ -42,7 +42,6 @@ b, strong { font-weight: 700; }
 em { font-style: normal; color: var(--red); font-weight: 700; }
 a { color: var(--blue); }
 
-/* ── Era progress rail (top) ── */
 #era-rail {
   position: fixed; top: 0; left: 0; right: 0; z-index: 90;
   display: flex; align-items: center; gap: 14px;
@@ -72,11 +71,9 @@ a { color: var(--blue); }
 }
 .rail-track .seg.active .seg-label { color: var(--red); font-weight: 700; }
 
-/* ── Cover ── */
 #cover { position: relative; min-height: 100vh; overflow: hidden; }
 #cover-canvas, #cover-canvas-x, #cover-canvas-w { position: absolute; inset: 0; width: 100%; height: 100%; }
 
-/* cover artwork variant switch */
 .cover-mode { margin-top: 22px; display: flex; gap: 8px; align-items: center; }
 .cover-mode::before {
   content: "COVER"; font-family: var(--mono); font-size: 9px;
@@ -133,7 +130,6 @@ a { color: var(--blue); }
   background: linear-gradient(var(--red), transparent);
 }
 
-/* ── Section band ── */
 .band { padding: 72px 0 64px; border-top: 1px solid var(--line-lo); }
 .prose {
   max-width: 692px;
@@ -210,7 +206,6 @@ h3 { font-family: var(--sans); font-size: 21px; font-weight: 700; line-height: 1
 .rail-note::before { content: "→"; position: absolute; left: 0; color: var(--red); }
 @media (max-width: 1180px) { .rail-note { display: none; } }
 
-/* Chart containers */
 .chart-frame {
   background: transparent; border: 0; box-shadow: none;
   padding: 8px 0 4px; position: relative;
@@ -220,7 +215,6 @@ h3 { font-family: var(--sans); font-size: 21px; font-weight: 700; line-height: 1
 .chart-src { font-family: var(--mono); font-size: 10px; color: var(--ink-lo); margin: 10px 0 4px; }
 .chart-frame svg text { font-family: var(--mono); }
 
-/* metric strip */
 .metric-strip {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
   gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: 6px; overflow: hidden;
@@ -233,7 +227,6 @@ h3 { font-family: var(--sans); font-size: 21px; font-weight: 700; line-height: 1
 .metric-strip .m .v { font-family: var(--mono); font-size: 20px; font-weight: 700; color: var(--red); font-variant-numeric: tabular-nums; }
 .metric-strip .m .k { font-size: 12px; color: var(--ink-md); margin-top: 3px; line-height: 1.5; }
 
-/* source button ◆ */
 .src {
   border: 0; background: none; color: var(--red); cursor: pointer;
   font-size: 10px; vertical-align: super; padding: 0 2px; font-family: var(--mono);
@@ -256,7 +249,6 @@ h3 { font-family: var(--sans); font-size: 21px; font-weight: 700; line-height: 1
   padding: 40px 28px;
 }
 
-/* Chronicle inline mini-charts */
 .inline-chart {
   margin: 20px 0; background: var(--paper); border: 1px solid var(--line); border-radius: 8px;
   box-shadow: var(--shadow); padding: 14px 12px 8px;
@@ -311,7 +303,6 @@ h3 { font-family: var(--sans); font-size: 21px; font-weight: 700; line-height: 1
 .quote-card .q-lab.why { color: var(--red); margin-left: 10px; }
 .quote-card .q-src { font-family: var(--mono); font-size: 10px; color: var(--ink-lo); margin-left: 8px; }
 
-/* drill card */
 #drill-card {
   position: fixed; z-index: 200; min-width: 240px; max-width: 340px;
   background: var(--ink); color: #eef2f6; padding: 14px 18px; border-radius: 6px;
@@ -325,7 +316,6 @@ h3 { font-family: var(--sans); font-size: 21px; font-weight: 700; line-height: 1
 #drill-card .d-src { font-family: var(--mono); font-size: 10px; color: #87958c; margin-top: 8px; padding-top: 8px; border-top: 1px solid rgba(255,255,255,.14); }
 #drill-card .d-close { position: absolute; top: 6px; right: 10px; color: #87958c; cursor: pointer; background: none; border: 0; font-size: 14px; }
 
-/* appendix */
 #sec-sources { padding: 100px 0 80px; border-top: 1px solid var(--line-lo); }
 #source-list { margin-top: 4px; display: grid; grid-template-columns: 1fr 1fr; column-gap: 48px; align-items: start; }
 @media (max-width: 1420px) { #source-list { grid-template-columns: 1fr; } }
@@ -347,7 +337,6 @@ h3 { font-family: var(--sans); font-size: 21px; font-weight: 700; line-height: 1
 .src-cat.company { border-color: var(--green); color: var(--green); }
 .src-cat.industry { border-color: var(--blue); color: var(--blue); }
 
-/* data tables (lineage, comparisons) */
 table.dt {
   border-collapse: collapse; width: 100%;
   font-family: var(--sans); font-size: 13px; line-height: 1.55;
@@ -412,7 +401,6 @@ table.dt tr.hl td { background: rgba(28,122,75,.05); }
   .term-mag .t-hint { display: none; }
 }
 
-/* tooltip */
 .tip {
   position: fixed; z-index: 150; pointer-events: none;
   background: var(--ink); color: #fff; font-family: var(--mono); font-size: 11px;
@@ -425,7 +413,6 @@ table.dt tr.hl td { background: rgba(28,122,75,.05); }
   .step { min-height: 0; }
 }
 
-/* ── Narrative column yields to right rail ── */
 main, footer#sec-sources { margin-right: var(--railw); }
 #cover { margin-right: 0; }
 .cover-inner { max-width: 1180px; margin: 0 auto; }
@@ -457,7 +444,6 @@ main, footer#sec-sources { margin-right: var(--railw); }
 }
 .dek strong, .dek b { color: var(--ink); font-style: normal; }
 
-/* chronicle single-column */
 .chron-text { max-width: 760px; margin: 0 auto; padding: 40px 24px; }
 .step { min-height: 78vh; }
 
@@ -466,12 +452,9 @@ main, footer#sec-sources { margin-right: var(--railw); }
   #dash-rail { display: none; }
 }
 
-/* section hairline */
 hr.sep { border: 0; height: 1px; background: var(--line); margin: 0 auto; max-width: 860px; }
 
-/* 站点级补充样式（在 style.css 之后加载；不变量一律以 style.css 为准）
-   本报告主题：正样本/有效组 = 森林绿（var(--pos)），第二序列 = var(--alt)，
-   零梯度组/误判/缺口 = var(--neg) */
+/*正样本/有效组 = 森林绿（var(--pos)），第二序列 = var(--alt)， 零梯度组/误判/缺口 = var(--neg) */
 :root {
   --pos: #1c7a4b;
   --pos-soft: #79c49e;
@@ -509,7 +492,6 @@ body.motion .band .prose, body.motion .band .wide, body.motion .band .wide.xl {
 }
 body.motion .band .prose.in, body.motion .band .wide.in, body.motion .band .wide.xl.in { opacity: 1; transform: none; }
 
-/* ── 公式展示块 ── */
 .formula {
   font-family: var(--serif); font-style: italic;
   font-size: 20px; line-height: 1.9; color: var(--ink);
@@ -519,7 +501,6 @@ body.motion .band .prose.in, body.motion .band .wide.in, body.motion .band .wide
 .formula sub, .formula sup { font-size: 12px; }
 .formula .f-hl { color: var(--pos); font-weight: 700; font-style: normal; }
 
-/* ── 公式拆解区（§3 advantage）：可点击的大公式 + 解释栏 ── */
 .formula-xl {
   font-family: var(--serif); font-style: italic;
   font-size: clamp(18px, 2.4vw, 25px); line-height: 2.2; color: var(--ink);
@@ -550,11 +531,9 @@ body.motion .band .prose.in, body.motion .band .wide.in, body.motion .band .wide
 .f-explain .fe-t { font-family: var(--serif); font-size: 19px; font-weight: 700; color: var(--ink); margin: 0 0 8px; }
 .f-explain .fe-d { font-size: 13.5px; color: var(--ink-md); line-height: 1.75; margin: 0; }
 
-/* ── 可点数字/元素的统一手势 ── */
 .chart-frame svg .clickable, .chart-frame .clickable, .src-row { cursor: pointer; }
 .src-row:hover { background: var(--paper-hi); }
 
-/* ── §0 关键数字仪表盘：固定 3×2 栏 ── */
 .metric-strip { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 @media (max-width: 700px) { .metric-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .metric-strip .m { position: relative; }
@@ -567,7 +546,6 @@ body.motion .band .prose.in, body.motion .band .wide.in, body.motion .band .wide
 }
 .metric-strip .m:hover::after { opacity: 1; }
 
-/* ── 实验室控制条（§2 零梯度计算器 / §5 预算跷跷板共用） ── */
 .lab-ctl {
   display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
   margin: 6px 0 4px; font-family: var(--mono); font-size: 11px; color: var(--ink-md);
@@ -581,7 +559,6 @@ body.motion .band .prose.in, body.motion .band .wide.in, body.motion .band .wide
 }
 .lab-btn:hover { background: rgba(28,122,75,.13); }
 
-/* ── §2 零梯度概率表 ── */
 .zt { width: 100%; border-collapse: collapse; font-family: var(--sans); font-size: 13.5px; }
 .zt th {
   font-family: var(--mono); font-size: 9.5px; letter-spacing: .08em; text-transform: uppercase;
@@ -596,7 +573,6 @@ body.motion .band .prose.in, body.motion .band .wide.in, body.motion .band .wide
 .zt tr.boundary td { background: rgba(180,35,24,.05); }
 .zt-legend { font-family: var(--mono); font-size: 10px; color: var(--ink-lo); margin-top: 10px; line-height: 1.8; }
 
-/* drill 卡片配色补丁 */
 #drill-card .d-src a { color: #79c49e; }
 
 @media (max-width: 760px) {

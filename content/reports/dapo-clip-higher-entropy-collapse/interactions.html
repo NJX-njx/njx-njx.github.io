@@ -263,7 +263,6 @@ window.RPT_SOURCES = [
 
 </script>
 <script>
-// 封面 · 变体 C 工程蓝图线稿（COVER.md §5）
 // 主题原子：比率轴上的裁剪窗 [1−ε_low, 1+ε_high] × 概率轴上的 token 分布。
 // 同一个 ε，映射到概率轴后对高/低概率 token 给出完全不同的可动范围——封面只讲这一件事。
 // 交互：点击画布在 ε_high = 0.20（对称）↔ 0.28（DAPO）之间切换；reduced-motion 出静态完成帧。
@@ -300,7 +299,7 @@ window.RPT_SOURCES = [
     ctx.restore();
   }
 
-  // 左侧白晕，保文字列可读（COVER.md：0 → 0.62W 白渐变）
+  // 渐变衬底保持封面文字可读。
   function wash() {
     const g = ctx.createLinearGradient(0, 0, W * 0.66, 0);
     g.addColorStop(0, RA("--paper", .96));
@@ -479,7 +478,6 @@ window.RPT_SOURCES = [
 
 </script>
 <script>
-// 签名图表库 · 每张图一个 IIFE + 宿主 div（CHARTS.md §U：模块隔离，单挂不影响其他）
 // 全部手绘 SVG（固定 viewBox，铁律：不量容器实宽）；无 D3 依赖。
 (() => {
 const REDUCE = matchMedia("(prefers-reduced-motion: reduce)").matches;

@@ -1,6 +1,4 @@
-// Article-only implementation of the reading rail and margin-note mechanism.
 // Reference: tfrere/research-article-template, commit 5313a101 (CC-BY-4.0).
-// Hugo owns heading IDs and the outline; this module only enhances that output.
 import { readPosition, activeHeading, fraction, placeNotes } from './article-reader-model.mjs';
 
 const root = document.querySelector('[data-article-reader]');
@@ -128,8 +126,7 @@ function initialize(root) {
   margin.addEventListener('change', schedule);
   root.addEventListener('toggle', schedule, true);
 
-  // Isolate only reader navigation from PaperMod's global fragment handler.
-  // The browser still performs the default hash navigation and history entry.
+  // Bypass PaperMod's fragment handler while preserving the browser's history entry.
   root.addEventListener('click', event => {
     const link = event.target.closest('a[href^="#"]');
     if (!link || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || event.button) return;

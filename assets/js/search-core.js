@@ -1,6 +1,3 @@
-// Ranking for the chunked search index. Shared by the search page and
-// scripts/search_quality.mjs, so the test exercises the code readers use.
-
 const FUSE_KEYS = [
     { name: 'title', weight: 0.4 },
     { name: 'section', weight: 0.28 },
@@ -77,8 +74,7 @@ export function queryTokens(query) {
     return Array.from(new Set(tokens));
 }
 
-// Chinese is written without spaces, so a query like 序列级重要性采样 arrives as one
-// token. Overlapping bigrams let it match text that orders the words differently.
+// Bigrams let unsegmented CJK queries match reordered terms.
 function withCjkBigrams(tokens) {
     const terms = new Set(tokens);
     tokens.forEach((token) => {
