@@ -203,6 +203,38 @@ title: 'A "quoted": title'
         self.pair("series/grpo/_index.md", "title: 系列", "title: Series")
         self.assertEqual(self.validate()[1], [])
 
+    def test_about_page_body_may_diverge_until_english_is_rewritten(self):
+        self.pair(
+            "about.md",
+            "title: 关于\nsummary: 关于\nShowToc: false\naliases: [/faq/]",
+            "title: About\nsummary: About\nShowToc: true\naliases: [/faq/]",
+            zbody="## 甲\n\n\\(G\\)\n\n[报告](/reports/)\n",
+            ebody="## A\n\n## B\n\n[Reports](/en/reports/) [Hugo](https://gohugo.io/)\n",
+        )
+        self.assertEqual(self.validate()[1], [])
+        self.pair(
+            "about.md",
+            "title: 关于",
+            "title: About",
+            zbody="[英文](/en/about/)\n",
+            ebody="Still English.\n",
+        )
+        self.assert_fails("Chinese page links to an English")
+        self.pair(
+            "about.md",
+            "title: 关于\naliases: [/faq/]",
+            "title: About\naliases: [/other/]",
+            zbody="## 甲\n",
+            ebody="## A\n\n## B\n",
+        )
+        self.assert_fails("front matter field 'aliases' differs")
+        self.pair(zbody="## 甲\n\n\\(G\\)\n", ebody="## A\n\n## B\n")
+        self.assert_fails("heading structure")
+
+    def test_nested_about_keeps_body_pairing(self):
+        self.pair("notes/about.md", "title: 关于", "title: About", zbody="## 甲\n", ebody="## A\n\n## B\n")
+        self.assert_fails("heading structure")
+
     def test_metadata_mismatch_and_optional_defaults(self):
         self.pair(zh=f'title: Post\nsummary: Summary\ndate: {PAST}', en=f'title: Post\nsummary: Summary\ndate: {PAST}\ndraft: false\nscheduled: false\ndescription: Extra translated prose')
         self.assertEqual(self.validate()[1], [])

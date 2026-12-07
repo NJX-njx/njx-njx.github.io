@@ -44,11 +44,8 @@ languages:
       description: "大模型训练工程的田野笔记：harness 与 rollout 系统、后训练、评测、推理 RL 与 agentic RL。"
       DateFormat: "2006-01-02"
       homeInfoParams:
-        Title: "👋 欢迎来到 Njx'Log"
-        Content: >
-            我是 Jiaxing Ni。这里写 harness 与 rollout 系统、模型架构、mid-training 与后训练、评测与 benchmark、推理 RL 与 agentic RL、RSI、数据合成，以及把想法做成系统的工程细节。
-
-            文章会随着理解加深持续更新。
+        Title: "训练机制的田野笔记：一次拧一个旋钮。"
+        Content: ""
     menus:
       main:
         - identifier: posts
