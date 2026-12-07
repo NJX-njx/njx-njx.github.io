@@ -30,7 +30,8 @@
 
 ```text
 content/posts/              博客文章：<slug>.md（zh）+ <slug>.en.md（en）
-content/about(.en).md       关于页，包含 FAQ
+content/about(.en).md       关于页。中文是田野笔记（不显示目录）；
+                            英文仍是旧版 FAQ，待重写。`/faq/` 仍是别名。
 content/search(.en).md      搜索页（layout: site-search）
 content/archives(.en).md    归档页（layout: archives）
 content/reports/            中文报告内容包和中英文列表 _index 文件
@@ -123,7 +124,9 @@ gh run list --limit 3
   的实际语义解析，不固定键的顺序、翻译后的正文或完整 HTML／CSS 输出快照。
 - 双语配对检查覆盖整个内容目录。标题结构、代码、公式和链接保持等价；
   title、summary、description 和 placeholder 可以翻译，别名使用对应语言的路径。
-  行内代码词项可以调整顺序。
+  行内代码词项可以调整顺序。`content/about.md` 在 `content/about.en.md`
+  仍是旧版期间，豁免正文配对和 `ShowToc` 一致性；语言方向检查仍然生效。
+  英文页重写后去掉这项豁免。
 - 发布日期在未来的非草稿文章必须显式设置 `scheduled: true`。这项豁免不会安排构建任务。
   草稿和已过期页面依据 Hugo 原生元数据及统一时钟排除。
 - 报告启动时，必须在共享 CSS 之后、绘图脚本之前同步加载一次经典脚本 `/reports/report.js`。

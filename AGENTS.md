@@ -32,7 +32,9 @@ Production: <https://njx-njx.github.io/>
 
 ```text
 content/posts/              Blog posts: <slug>.md (zh) + <slug>.en.md (en)
-content/about(.en).md       About page（包含 FAQ）
+content/about(.en).md       About page. Chinese is the field-notes page
+                            (no TOC); English still has the previous FAQ
+                            until it is rewritten. `/faq/` stays an alias.
 content/search(.en).md      Search page (layout: site-search)
 content/archives(.en).md    Archive page (layout: archives)
 content/reports/            Chinese report bundles and bilingual _index files
@@ -128,6 +130,10 @@ gh run list --limit 3
 - Source pairing covers the full content tree. Headings/code/math/links stay
   equivalent; title, summary, description and placeholder may translate, and
   aliases use the corresponding language path. Inline code terms may reorder.
+  `content/about.md` is exempt from that body parity, and from `ShowToc`
+  equality, while `content/about.en.md` still carries the previous page.
+  Language-direction checks still apply. Remove the exemption when the
+  English page is rewritten.
 - A future nondraft post needs explicit `scheduled: true`; this exemption
   does not schedule a build. Drafts and expired pages are excluded using
   native Hugo metadata and the shared clock.
